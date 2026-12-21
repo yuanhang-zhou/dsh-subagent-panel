@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="340" viewBox="0 0 640 340" role="img">
+  <title>Pinned metadata popovers over the node tree</title>
+  <rect width="640" height="340" fill="#f7f7f8"/>
+
+  <!-- node tree on the left -->
+  <rect x="16" y="16" width="230" height="308" rx="10" fill="#ffffff" stroke="#e3e3e6"/>
+  <rect x="36" y="36" width="76" height="28" rx="8" fill="#f4f6fb" stroke="#e3e3e6"/>
+  <rect x="48" y="46" width="30" height="8" rx="4" fill="#c9c9cf"/>
+  <path d="M44 64v230" fill="none" stroke="#b9c7e8" stroke-width="1.4"/>
+  <g>
+    <rect x="54" y="80" width="120" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+    <circle cx="66" cy="92" r="4" fill="#3d9a50"/>
+    <rect x="76" y="88" width="78" height="7" rx="3.5" fill="#c9c9cf"/>
+    <rect x="54" y="112" width="110" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+    <circle cx="66" cy="124" r="4" fill="#3d9a50"/>
+    <rect x="76" y="120" width="70" height="7" rx="3.5" fill="#c9c9cf"/>
+    <rect x="54" y="144" width="116" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+    <circle cx="66" cy="156" r="4" fill="#3d9a50"/>
+    <rect x="76" y="152" width="76" height="7" rx="3.5" fill="#c9c9cf"/>
+    <rect x="54" y="176" width="104" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+    <circle cx="66" cy="188" r="4" fill="#3d9a50"/>
+    <rect x="76" y="184" width="64" height="7" rx="3.5" fill="#c9c9cf"/>
+  </g>
+
+  <!-- pinned popover 1 (filled pin) -->
+  <rect x="150" y="50" width="220" height="126" rx="10" fill="#ffffff" stroke="#d9d9de"/>
+  <rect x="164" y="64" width="96" height="8" rx="4" fill="#c9c9cf"/>
+  <rect x="324" y="60" width="12" height="12" rx="3" fill="#1f6feb"/>
+  <rect x="344" y="60" width="12" height="12" rx="3" fill="#e2e2e7"/>
+  <circle cx="170" cy="92" r="4" fill="#3d9a50"/>
+  <rect x="180" y="89" width="56" height="7" rx="3.5" fill="#d9d9de"/>
+  <rect x="164" y="108" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="240" y="108" width="80" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="164" y="122" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="240" y="122" width="64" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="164" y="136" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="240" y="136" width="72" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="164" y="150" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="240" y="150" width="58" height="5" rx="2.5" fill="#d9d9de"/>
+
+  <!-- pinned popover 2 (filled pin) -->
+  <rect x="260" y="150" width="220" height="126" rx="10" fill="#ffffff" stroke="#d9d9de"/>
+  <rect x="274" y="164" width="88" height="8" rx="4" fill="#c9c9cf"/>
+  <rect x="434" y="160" width="12" height="12" rx="3" fill="#1f6feb"/>
+  <rect x="454" y="160" width="12" height="12" rx="3" fill="#e2e2e7"/>
+  <circle cx="280" cy="192" r="5" fill="none" stroke="#1f6feb" stroke-width="1.8" stroke-dasharray="20 8"/>
+  <rect x="290" y="189" width="60" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="274" y="208" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="350" y="208" width="80" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="274" y="222" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="350" y="222" width="64" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="274" y="236" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="350" y="236" width="72" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="274" y="250" width="52" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="350" y="250" width="58" height="5" rx="2.5" fill="#d9d9de"/>
+
+  <!-- transient hover popover (dashed, outline pin) -->
+  <rect x="440" y="60" width="180" height="84" rx="10" fill="#ffffff" stroke="#d9d9de" stroke-dasharray="5 4"/>
+  <rect x="452" y="72" width="72" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="590" y="70" width="10" height="10" rx="3" fill="#f7f7f8" stroke="#1f6feb"/>
+  <rect x="604" y="70" width="10" height="10" rx="3" fill="#e2e2e7"/>
+  <circle cx="458" cy="96" r="4" fill="#3d9a50"/>
+  <rect x="468" y="93" width="52" height="6" rx="3" fill="#d9d9de"/>
+  <rect x="452" y="112" width="46" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="520" y="112" width="64" height="5" rx="2.5" fill="#d9d9de"/>
+  <rect x="452" y="126" width="46" height="5" rx="2.5" fill="#e2e2e7"/>
+  <rect x="520" y="126" width="56" height="5" rx="2.5" fill="#d9d9de"/>
+
+  <!-- caption bars -->
+  <rect x="150" y="186" width="120" height="8" rx="4" fill="#d9d9de"/>
+  <rect x="260" y="286" width="150" height="8" rx="4" fill="#d9d9de"/>
+  <rect x="440" y="154" width="130" height="8" rx="4" fill="#d9d9de"/>
+</svg>

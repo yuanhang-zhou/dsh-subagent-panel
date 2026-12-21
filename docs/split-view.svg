@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img">
+  <title>Split workbench: hidden bar, background jobs, and the subagent node tree</title>
+  <rect width="640" height="400" fill="#f7f7f8"/>
+
+  <!-- sidebar panel -->
+  <rect x="150" y="10" width="340" height="384" rx="10" fill="#ffffff" stroke="#e3e3e6"/>
+
+  <!-- tab strip -->
+  <rect x="168" y="22" width="88" height="8" rx="4" fill="#d9d9de"/>
+  <rect x="452" y="20" width="12" height="12" rx="3" fill="#d9d9de"/>
+  <rect x="470" y="20" width="12" height="12" rx="3" fill="#d9d9de"/>
+
+  <!-- hidden notice bar -->
+  <rect x="164" y="40" width="312" height="20" fill="none"/>
+  <rect x="164" y="45" width="200" height="6" rx="3" fill="#d9d9de"/>
+  <rect x="434" y="44" width="40" height="7" rx="3.5" fill="#1f6feb"/>
+
+  <!-- jobs header -->
+  <circle cx="172" cy="76" r="4" fill="none" stroke="#8d97d6" stroke-width="1.5"/>
+  <rect x="182" y="72" width="52" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="440" y="72" width="32" height="7" rx="3.5" fill="#d9d9de"/>
+
+  <!-- subagent header -->
+  <circle cx="172" cy="100" r="4" fill="none" stroke="#8d97d6" stroke-width="1.5"/>
+  <rect x="182" y="96" width="72" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="380" y="96" width="44" height="7" rx="3.5" fill="#d9d9de"/>
+  <rect x="444" y="94" width="14" height="14" rx="4" fill="#e2e2e7"/>
+  <rect x="462" y="94" width="14" height="14" rx="4" fill="#e2e2e7"/>
+
+  <!-- start node -->
+  <rect x="176" y="118" width="76" height="28" rx="8" fill="#f4f6fb" stroke="#e3e3e6"/>
+  <rect x="188" y="128" width="30" height="8" rx="4" fill="#c9c9cf"/>
+
+  <!-- vertical tree line with elbow for the nested child -->
+  <path d="M184 146v190" fill="none" stroke="#b9c7e8" stroke-width="1.4"/>
+  <path d="M184 160h14" fill="none" stroke="#b9c7e8" stroke-width="1.4"/>
+  <path d="M198 160v22" fill="none" stroke="#b9c7e8" stroke-width="1.4"/>
+  <path d="M198 182h14" fill="none" stroke="#b9c7e8" stroke-width="1.4"/>
+
+  <!-- node rows: nested two levels -->
+  <rect x="194" y="148" width="132" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="206" cy="160" r="4" fill="#3d9a50"/>
+  <rect x="216" y="156" width="80" height="7" rx="3.5" fill="#c9c9cf"/>
+
+  <rect x="222" y="170" width="118" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="234" cy="182" r="4" fill="#3d9a50"/>
+  <rect x="244" y="178" width="74" height="7" rx="3.5" fill="#c9c9cf"/>
+
+  <!-- plain chain rows -->
+  <rect x="194" y="204" width="118" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="206" cy="216" r="4" fill="#3d9a50"/>
+  <rect x="216" y="212" width="80" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="194" y="236" width="104" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="206" cy="248" r="4" fill="#3d9a50"/>
+  <rect x="216" y="244" width="66" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="194" y="268" width="110" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="206" cy="280" r="4" fill="#3d9a50"/>
+  <rect x="216" y="276" width="74" height="7" rx="3.5" fill="#c9c9cf"/>
+  <rect x="194" y="300" width="126" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="206" cy="312" r="4" fill="#3d9a50"/>
+  <rect x="216" y="308" width="88" height="7" rx="3.5" fill="#c9c9cf"/>
+
+  <!-- running row -->
+  <rect x="194" y="332" width="112" height="24" rx="8" fill="#ffffff" stroke="#e3e3e6"/>
+  <circle cx="206" cy="344" r="5" fill="none" stroke="#1f6feb" stroke-width="1.8" stroke-dasharray="20 8"/>
+  <rect x="216" y="340" width="76" height="7" rx="3.5" fill="#c9c9cf"/>
+
+  <!-- caption bars -->
+  <rect x="240" y="368" width="160" height="8" rx="4" fill="#d9d9de"/>
+</svg>
