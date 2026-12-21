@@ -1,5 +1,5 @@
 {
-  "name": "dsh-agent-workbench",
+  "name": "@yuanhang-zhou/dsh-agent-workbench",
   "version": "2.0.0",
   "description": "Agent Workbench for DeepSeek Harness: a title-only subagent workflow graph with hover metadata, sidebar child conversations, and no per-node transcript subscriptions.",
   "keywords": [

@@ -21,8 +21,10 @@ DeepSeek Harness 的子智能体与后台任务工作台——上栏列后台任
 ## 安装
 
 ```bash
-dsh plugin install dsh-agent-workbench
+dsh plugin install @yuanhang-zhou/dsh-agent-workbench
 ```
+
+发布在 GitHub Packages（`npm.pkg.github.com`），安装前把 `npm.pkg.github.com` 的认证 token 写进 `.npmrc`。
 
 ## 使用
 
@@ -53,8 +55,10 @@ A DeepSeek Harness console for subagents and background jobs — background jobs
 ## Install
 
 ```bash
-dsh plugin install dsh-agent-workbench
+dsh plugin install @yuanhang-zhou/dsh-agent-workbench
 ```
+
+Published to GitHub Packages (`npm.pkg.github.com`); add your token for that registry to `.npmrc` first.
 
 ## Usage
 
