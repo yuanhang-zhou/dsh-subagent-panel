@@ -1,7 +1,7 @@
 {
-  "name": "dsh-subagent-panel",
-  "version": "1.9.2",
-  "description": "Subagent panel for the DeepSeek Harness right sidebar: a colour-coded subagent tree with live token/duration figures, a per-row detail drawer with an auto-following transcript preview, per-row and bulk clear, and a stop action for running children.",
+  "name": "dsh-agent-workbench",
+  "version": "2.0.0",
+  "description": "Agent Workbench for DeepSeek Harness: a title-only subagent workflow graph with hover metadata, sidebar child conversations, and no per-node transcript subscriptions.",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -11,15 +11,15 @@
     "sidebar"
   ],
   "license": "MIT",
-  "author": "BevalZ",
+  "author": "yuanhang-zhou",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BevalZ/dsh-subagent-panel.git"
+    "url": "git+https://github.com/yuanhang-zhou/dsh-subagent-panel.git"
   },
   "bugs": {
-    "url": "https://github.com/BevalZ/dsh-subagent-panel/issues"
+    "url": "https://github.com/yuanhang-zhou/dsh-subagent-panel/issues"
   },
-  "homepage": "https://github.com/BevalZ/dsh-subagent-panel#readme",
+  "homepage": "https://github.com/yuanhang-zhou/dsh-subagent-panel#readme",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -54,8 +54,6 @@
     }
   }
 }
-
-
 
 
 

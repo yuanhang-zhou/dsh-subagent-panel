@@ -1,22 +1,19 @@
-# dsh-subagent-panel
+# dsh-agent-workbench
 
-A subagent panel for the **DeepSeek Harness** right sidebar. It shows the subagent tree of the conversation you are looking at, keeps it live as session events arrive, and lets you drill into any single subagent without leaving the conversation.
+Agent Workbench is a **workflow graph for DeepSeek Harness subagents**. It turns the parent/child subagent tree into a title-only graph, keeps metadata on hover or keyboard focus, and opens a child's conversation in the right Sidebar without closing the workbench.
 
-![Schematic of the subagent panel as a right-sidebar tab](docs/preview.svg)
+![Workflow graph with title-only nodes and a metadata popover](docs/preview.svg)
+
+> Forked from [BevalZ/dsh-subagent-panel](https://github.com/BevalZ/dsh-subagent-panel) and maintained as **dsh-agent-workbench** by [yuanhang-zhou](https://github.com/yuanhang-zhou); the original author's MIT license and copyright are retained.
 
 ## Features
 
-- **One card per subagent**, each showing the **latest three lines** of that subagent's conversation, live: every card retains its own child session and subscribes to its event stream, so new messages slide in without a refresh.
-- **Cards you can tell apart.** Each card carries a first-character identity badge, a short `#id` suffix, a stronger border with a resting shadow, and generous spacing. Right of the title sit **the provider and model that subagent actually runs on** (two stacked lines, read from the child's durable `modelSelection` projection — `lastUsed` first, then a pending choice), immediately before the token and duration figures. Nothing is invented: if a child has no recorded selection, those two lines simply do not appear.
-- **Live tree, expanded by default.** Agents a subagent dispatched appear indented under it, so the hierarchy is visible without clicking; collapsing a branch is remembered per conversation until you reopen it. Token usage and active duration update as the session publishes.
-- **Clearing promotes, never buries.** Clear a parent and its children are lifted into its place, one level up, marked with a dashed edge; clear two levels in a row and the surviving descendants still surface at the depth that survived. Nothing reachable disappears just because an ancestor was cleared.
-- **Four colour-coded states.** Running (animated accent arc), completed (green), ended abnormally (red), not running (hollow grey). "Ended abnormally" is derived from the last turn's end reason, so it honestly covers aborts and token-limit stops as well as hard errors.
-- **Detail drawer per card.** Creation time, usage figures, and a longer preview with a "jump to latest" pill. While the child is running the preview follows the newest message, and pauses following the moment you scroll up.
-- **Active work first.** Branches containing a running subagent sort to the top, newest first; a parent is hoisted together with its running child so the branch never splits. Everything else keeps its original order.
-- **A finishing card flashes.** For 30 seconds after a subagent completes, a colour ring rotates around the card's border, then stops on its own.
-- **Clear cards.** A card's trash control clears just that card; **清失败 / Clear failed** clears every abnormally ended subagent in one click; the header trash clears all finished cards; a hidden-count bar restores them. Clearing hides cards **in this panel only**, is remembered per conversation, and never deletes a session.
-- **Stop a running subagent** through the Harness interrupt API.
-- **Keyboard accessible** via tree semantics (`role="tree"` / `treeitem`), arrow-key roving focus, `Enter`/`Space` to open the detail, and a proper focus ring. Motion is suppressed under `prefers-reduced-motion`.
+- **Title-only workflow nodes.** The graph starts at the current conversation, draws parent/child edges, and keeps each node to its title, short `#id`, and status. Running nodes use an animated arc, completed nodes are green, abnormal endings are red, and inactive nodes are hollow grey. External tasks are dashed, non-navigable leaves.
+- **Metadata on demand.** Hover or focus a node for a non-modal details card: full title and state, relative creation time with an absolute-time tooltip, provider/model/reasoning effort when recorded, total and split token usage, active duration, and mode. Empty fields are omitted instead of invented.
+- **Open a child conversation in the right Sidebar.** Click a local node to open its exact `subagentchat` address with `destination: 'sidebar'`. The workbench stays open; touch users can select once for details and again to open. Use the tab menu's **Open floating window** action or the workbench's **Float for comparison** button to open independent floating conversations.
+- **Workflow controls.** Expand or collapse a branch, navigate nodes by keyboard, use Enter/Space to open, and Escape to close details. Clear one node or every finished node, restore hidden nodes, stop a running child, and refresh projections. Clearing a parent lifts its children instead of hiding them.
+- **Live without transcript subscriptions.** Nodes and details use `subagentCatalog`, `subagentTiming`, `modelSelection`, and `tokenUsage` projections only. There is no per-node `sessions.retain` or transcript event stream; the Sidebar conversation owns its own session lifetime.
+- **Session-header activity island.** While the workbench is hidden, its Session-header button uses the host activity service to show running and attention counts with subtle motion. The shipped Session panel toggle stays static, and reduced-motion preferences disable added animation.
 - **Chinese and English** UI, following the app locale.
 
 ## Install
@@ -24,83 +21,83 @@ A subagent panel for the **DeepSeek Harness** right sidebar. It shows the subage
 ### From npm
 
 ```bash
-dsh plugin install dsh-subagent-panel
+dsh plugin install dsh-agent-workbench
 ```
 
-Or through the Harness UI: **Settings → Plugins → Install**, and enter `dsh-subagent-panel`.
+Or through the Harness UI: **Settings → Plugins → Install**, and enter `dsh-agent-workbench`.
 
 ### From a local checkout
 
 Point the plugin manager at this directory; it is a linked local bundle, so edits take effect after a page reload:
 
 ```bash
-dsh plugin install /absolute/path/to/dsh-subagent-panel
+dsh plugin install /absolute/path/to/dsh-agent-workbench
 ```
 
-## Opening the panel
+## Opening the workbench
 
-There are three entry points, all inside the conversation:
+There are four entry points, all inside the conversation:
 
-1. **Automatic.** When the right sidebar is expanded, holds no tabs for the current conversation, and that conversation already has subagents, the panel is placed there silently — no focus stealing, no replacing whatever you were viewing.
-2. **Keyboard.** `Ctrl+Shift+S`. The command is registered in the shortcut catalog, so you can rebind it under **Settings → Shortcuts**.
-3. **Guide card.** Right sidebar → `+` → **Subagents**.
+1. **Session header.** Use the compact **Agent Workbench** button beside the Session panel toggle. Click it again to collapse the whole right Sidebar without closing the workbench tab, and click once more to reopen it. The shipped Session panel and More menu remain available.
+2. **Automatic.** When the right Sidebar is expanded, holds no tabs for the current conversation, and that conversation already has subagents, the workbench is placed there silently — no focus stealing, no replacing whatever you were viewing.
+3. **Keyboard.** `Ctrl+Shift+S`. The command is registered in the shortcut catalog, so you can rebind it under **Settings → Shortcuts**.
+4. **Guide card.** Right Sidebar → `+` → **Agent Workbench**.
 
-Closing the panel is remembered per conversation: it will not reappear automatically. Open it manually to bring it back.
+Closing the workbench is remembered per conversation: it will not reappear automatically. Open it manually to bring it back.
 
 ## How it works
 
-This is a DeepSeek Harness **bundle**: `package.json` declares `dsh.bundle.patch` and `dsh.client`, the patch inserts the plugin into the loader, and the client half renders into the right sidebar.
+This is a DeepSeek Harness **bundle**: `package.json` declares `dsh.bundle.patch` and `dsh.client`, the patch inserts the plugin into the loader, and the client half renders into the right Sidebar.
 
 | Concern | Mechanism |
 | --- | --- |
-| Tab type | `ctx.sidebarRightTabs.register` with kind `subagentpanel`, a guide card, and a `Ctrl+Shift+S` shortcut |
+| Graph | `buildGraph` reads direct `subagentCatalog` children recursively and `layoutGraph` positions nodes and orthogonal edges |
+| Node body | Title, short id, state, disclosure; no transcript or secondary metadata |
+| Details | Non-modal, focusable popover rendered in the workbench React tree with `position: fixed` |
+| Tab type | `ctx.sidebarRightTabs.register` with kind `agent-workbench`, no guide card, and a `Ctrl+Shift+S` shortcut |
 | Tab body | `sidebar.right.pane.tab`, keyed by the package id |
-| Address | `dsh-resource://subagentpanel/session/<rootId>` for an explicitly addressed tab, `sidebar://subagentpanel` for the page tab, which falls back to the tab's own session scope |
-| Data | `useSessions` / `useSessionStatus` projections — `subagentCatalog`, `subagentTiming`, `tokenUsage` |
-| Transcript | `ctx.sessions.retain(address)` on the child session's event stream, released on unmount |
+| Header entry | `conversation.session.header.utilities`, ordered before the shipped Session panel toggle without replacing it |
+| Address | `dsh-resource://agent-workbench/session/<rootId>` for an explicitly addressed tab, `sidebar://agent-workbench` for the page tab |
+| Data | `useSessions` / `useSessionStatus` projections — `subagentCatalog`, `subagentTiming`, `modelSelection`, `tokenUsage` |
+| Child conversation | `ctx.get('sidebarRight').openResource(subagentChatAddress(...), { kind: 'subagentchat', destination: 'sidebar' })`; tab menu uses `destination: 'float'` |
 | Stop | `ctx.get('remote.subagents').interruptByUser(sessionId)` |
 
-It reads only session data the client already holds and makes **no model requests of its own**.
+It reads only session data already held by the client and makes **no model requests of its own**.
+
+## Performance
+
+- `buildGraph` and `layoutGraph` are memoized by their actual inputs; timer ticks, hover, and scroll do not rebuild the graph unnecessarily.
+- Projection refreshes are deduplicated while in flight and limited to six workers per refresh batch, replacing the original serial mount path.
+- While details are open, scrolling updates only the popover position through `requestAnimationFrame` instead of re-rendering the graph.
 
 ## Requirements
 
-- A DeepSeek Harness build that ships the right sidebar (`sidebar.right.pane.tab`) and the shortcuts service. Developed and tested against a recent desktop build.
+- A DeepSeek Harness build that ships the right Sidebar (`sidebar.right.pane.tab`) and the shortcuts service. Developed against the current desktop build.
 - No dependencies, no build step: `client.js` is plain browser JavaScript using `React.createElement`.
 
 ## Known limitations
 
-- Every visible card retains its child session so it can show live lines. With dozens of subagents in one conversation that is dozens of live subscriptions; collapse branches you do not care about, or clear the cards you no longer need.
-- Clearing is view-level: the session log and the subagent sessions themselves are untouched.
-- The per-card icon buttons are not in the Tab order; the keyboard path is `Enter` on the card, then the drawer's buttons.
-- The cleared-card set is stored in `localStorage` per conversation and is never evicted.
-- On unload the plugin closes only the tabs of conversations this window has adopted.
+- Graph discovery depends on the projections already available to the client. A child whose nested catalog has not loaded is shown as a leaf until the next refresh.
+- The graph caps traversal at 200 Sessions to protect the panel from cycles or unexpectedly large trees.
+- Clearing is view-level: the session log and subagent sessions themselves are untouched.
+- Hidden nodes are stored in `localStorage` per conversation and are not evicted.
+- External tasks have no local conversation, so they do not open a child chat.
+- On unload the plugin closes only the tabs of conversations this window adopted.
 
 ## 中文说明
 
-**子智能体面板**是 DeepSeek Harness 右侧栏的插件：**每个子智能体是一张卡片**，卡片底部实时显示该子代理**最近三行**对话——每张卡片各自 retain 其子会话并订阅事件流，新消息无需刷新就会滑入。
+**智能体工作台**把当前会话的子智能体层级显示为工作流图。节点只保留标题、短 `#id` 和状态，连线表达父子关系；鼠标移入或键盘聚焦后，浮窗展示完整标题、状态、相对创建时间（悬停可看绝对时间）、供应商/模型/推理强度、Token 合计及输入/输出/缓存分项、活跃耗时和模式。读不到的字段直接省略，不猜测。
 
-为了一眼分清不同子代理，每张卡片有**首字徽标**、`#id` 短标识、更明确的描边与间距；标题右侧是**该子代理实际使用的供应商与模型**（上下两行，读自子会话的 `modelSelection` 投影，优先 `lastUsed`，其次 `pending`），紧挨在 token 与耗时之前。读不到选择就**不显示**这两行，不做猜测。
+点击本地子智能体节点会打开精确的 `subagentchat` 侧边会话，统一进入右侧栏，工作台保持打开；标签右键菜单可打开独立浮窗，工作台栏头的“悬浮对照”按钮可把多个对话分别打开为浮窗。触屏可先选中查看详情，再次点击打开。方向键移动节点，左右键展开或折叠，Enter/Space 打开，Escape 关闭详情。支持单个清除、批量清除已结束、全部恢复、停止运行中节点和刷新。
 
-层级**默认全部展开**：子代理再派出去的 agent 就在它下方缩进显示，一眼看到整棵树；折叠某个分支会被记住，直到你再次展开。
+节点与浮窗只读 `subagentCatalog`、`subagentTiming`、`modelSelection` 和 `tokenUsage` 投影，不再为每个节点保留会话或订阅对话流。标题栏按钮沿用宿主活动服务显示运行中和待处理数量，原会话面板按钮保持静态；减少动态效果开启时关闭附加动画。
 
-**在运行的排前面**：含运行中子代理的分支整体前置（父级跟着一起上去，分支不会被拆散），其中创建时间最晚的排最前；其余卡片保持原顺序。
-
-**刚完成的卡片会闪**：完成后的 30 秒内，卡片边框有一圈旋转的彩色渐变环，30 秒后自动停止。
-
-清除父级**不会把子树一起埋掉**：子级会**上提一层**顶替它的位置，并带虚线左边框提示；连续清除两层，存活的孙辈仍会升到存活的层。可达的内容不会因为祖先被清除而消失。
-
-**清失败**（头部按钮）一键清掉所有「未正常结束」的子代理，运行中与正常完成的不受影响。状态四色区分（运行中／已完成／未正常结束／未运行），用量与耗时随会话事件自动更新。
-
-点卡片展开详情：创建时间、用量、更长的对话预览。运行中的子智能体会**自动跟随最新消息**滚动，你手动上滚则暂停并出现「跳到最新」。
-
-有三种打开方式：侧栏为空且当前对话已有子智能体时**自动放入**；按 **Ctrl+Shift+S**；或侧栏「+」里的「子智能体」卡片。关掉之后按对话记住，不会再自动出现。
-
-行尾垃圾桶可单独清除一张卡片，头部可一键清除已结束的，也能全部恢复——**清除只影响本面板显示，不删除任何会话**。运行中的子智能体可以停止。
+性能上，图和布局按实际输入做记忆化，刷新请求在途去重并限制并发；浮窗滚动只通过 `requestAnimationFrame` 更新位置，不触发整棵图重绘。
 
 安装：
 
 ```bash
-dsh plugin install dsh-subagent-panel
+dsh plugin install dsh-agent-workbench
 ```
 
 ## License

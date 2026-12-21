@@ -1,20 +1,20 @@
 /**
- * dsh-subagent-panel — 子智能体面板（DeepSeek Harness Web UI 插件）
+ * dsh-agent-workbench — 智能体工作台（DeepSeek Harness Web UI 插件）
  *
- * 形态：右侧栏标签页，入口是右侧栏「+」引导页里的「子智能体」卡片。
- *  - 标签类型：`ctx.sidebarRightTabs.register`（kind `subagentpanel`），
- *    既识别资源地址 `dsh-resource://subagentpanel/session/<rootId>`，
- *    也识别引导页的页面地址 `sidebar://subagentpanel`。
+ * 形态：右侧栏标签页，入口是对话标题栏的「智能体工作台」按钮。
+ *  - 标签类型：`ctx.sidebarRightTabs.register`（kind `agent-workbench`），
+ *    既识别资源地址 `dsh-resource://agent-workbench/session/<rootId>`，
+ *    也识别引导页的页面地址 `sidebar://agent-workbench`。
  *  - 标签本体：`sidebar.right.pane.tab`（keyed 座位，key = 实现 id）。
- *  - 资源协议 `subagentpanel`：地址 → 根会话 id；页面地址则由 body 的
+ *  - 资源协议 `agent-workbench`：地址 → 根会话 id；页面地址则由 body 的
  *    session 作用域（`sessionId`）兜底。
- *  - 不再占用会话标题栏（`conversation.session.header.actions`）。
+ *  - 在 `conversation.session.header.utilities` 提供紧凑入口；不覆盖原生
+ *    会话面板按钮、活动状态或会话更多菜单。
  *
  * 功能
- *  - 子智能体树：运行状态、token、活跃耗时；运行中每秒推进时钟。
- *  - 状态四色区分：运行中（品牌色弧线动画）/ 正常完成（绿）/ 未正常结束（红）/ 未运行（空心灰）。
- *  - 详情抽屉：创建时间、用量、最近消息预览；运行中自动跟随最新消息（user 上滚则停跟，
- *    出现「跳到最新」）。
+ *  - 工作流图：开始节点、真实父子边、宽栏横排/窄栏 DFS 纵排。
+ *  - 节点只显示标题、短 id、状态和连线；hover/聚焦浮窗展示创建时间、模型、token、耗时和模式。
+ *  - 点击本地节点打开侧边 subagentchat 对话并保留工作台，不再按节点订阅对话流。
  *  - 清除：把子智能体从**本面板**隐藏（按会话持久化到 localStorage），可单个清除、
  *    一键清除已结束、全部恢复。会话日志与子会话本身不受影响。
  *  - 停止：运行中的子智能体可请求中断（`ctx.remote.subagents.interruptByUser`，
@@ -28,21 +28,23 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-subagent-panel',
+  id: 'dsh-agent-workbench',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
+    let ReactDOM = null;
+    try { ReactDOM = require('react-dom'); } catch (e) { ReactDOM = null; }
 
-    const NS = 'subagent-panel';
-    const TAB_ID = 'dsh-subagent-panel';
-    const TAB_KIND = 'subagentpanel';
-    const PROTOCOL = 'subagentpanel';
+    const NS = 'agent-workbench';
+    const TAB_ID = 'dsh-agent-workbench';
+    const TAB_KIND = 'agent-workbench';
+    const PROTOCOL = 'agent-workbench';
     const ADDRESS_PREFIX = 'dsh-resource://' + PROTOCOL + '/session/';
     const PAGE_ADDRESS = 'sidebar://' + TAB_KIND;
-    const RETAIN_SOURCE = 'subagentPanel';
-    const TRANSCRIPT_LIMIT = 8;
+    const RETAIN_SOURCE = 'agentWorkbench';
     /** 清除（隐藏）集合的持久化键。 */
-    const HIDDEN_KEY = 'dsh-subagent-panel.hidden.v1';
+    const HIDDEN_KEY = 'dsh-agent-workbench.hidden.v1';
+    const LEGACY_HIDDEN_KEY = 'dsh-subagent-panel.hidden.v1';
 
     let PLUGIN_CTX = null;
 
@@ -50,7 +52,7 @@ window.__ModuleLoader__.load({
     /* 地址                                                                */
     /* ------------------------------------------------------------------ */
 
-    /** 解析 `dsh-resource://subagentpanel/session/<rootId>`；不是本协议则返回 undefined。 */
+    /** 解析 `dsh-resource://agent-workbench/session/<rootId>`；不是本协议则返回 undefined。 */
     function parsePanelAddress(address) {
       if (typeof address !== 'string' || address.indexOf(ADDRESS_PREFIX) !== 0) return undefined;
       const rest = address.slice(ADDRESS_PREFIX.length).split('?')[0];
@@ -64,10 +66,21 @@ window.__ModuleLoader__.load({
 
     const hiddenCache = {};
 
+    /** 改名后首次读取时复制旧偏好；保留旧键，避免影响原插件。 */
+    function readStored(key, legacyKey) {
+      const current = localStorage.getItem(key);
+      if (current !== null) return current;
+      const legacy = localStorage.getItem(legacyKey);
+      if (legacy !== null) {
+        try { localStorage.setItem(key, legacy); } catch (e) { /* 只读迁移失败时仍使用旧值 */ }
+      }
+      return legacy;
+    }
+
     function readHiddenAll() {
       try {
         if (typeof localStorage === 'undefined') return {};
-        const raw = localStorage.getItem(HIDDEN_KEY);
+        const raw = readStored(HIDDEN_KEY, LEGACY_HIDDEN_KEY);
         if (!raw) return {};
         const parsed = JSON.parse(raw);
         return parsed !== null && typeof parsed === 'object' ? parsed : {};
@@ -104,14 +117,15 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ */
 
     /** 用户明确关掉过面板的会话；这些会话不再自动放入。 */
-    const DISMISSED_KEY = 'dsh-subagent-panel.dismissed.v1';
+    const DISMISSED_KEY = 'dsh-agent-workbench.dismissed.v1';
+    const LEGACY_DISMISSED_KEY = 'dsh-subagent-panel.dismissed.v1';
     /** 本页生命周期内已自动放入过的会话，用来把「我放进去的现在没了」判定为用户主动关闭。 */
     const provisioned = new Set();
 
     function readDismissed() {
       try {
         if (typeof localStorage === 'undefined') return [];
-        const raw = localStorage.getItem(DISMISSED_KEY);
+        const raw = readStored(DISMISSED_KEY, LEGACY_DISMISSED_KEY);
         if (!raw) return [];
         const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? parsed.filter(function (v) { return typeof v === 'string'; }) : [];
@@ -212,24 +226,55 @@ window.__ModuleLoader__.load({
         sb.openTab(TAB_KIND, {});
         provisioned.add(sessionId);
       } catch (e) {
-        console.error('[subagent-panel] auto placement failed:', e);
+        console.error('[agent-workbench] auto placement failed:', e);
       }
     }
 
-    /** 手动入口（快捷键 / 引导页）：打开并解除该会话的「别再自动放」标记。 */
-    function openPanelForCurrentSession() {
+    /** 手动入口（快捷键 / 标题栏）：优先打开明确会话的资源，成功后再记状态。 */
+    function openPanelForCurrentSession(sessionId) {
       const sb = getPluginService('sidebarRight');
-      if (sb === undefined || typeof sb.openTab !== 'function') return;
-      const sessionId = currentSessionOf(sb);
-      if (sessionId !== undefined) {
-        clearDismissed(sessionId);
-        provisioned.add(sessionId);
-      }
+      if (sb === undefined || (typeof sb.openTab !== 'function' && typeof sb.openResource !== 'function')) return;
+      const targetId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : currentSessionOf(sb);
       try {
-        sb.openTab(TAB_KIND, { revealIfOpened: true });
+        if (targetId !== undefined && typeof sb.openResource === 'function') {
+          sb.openResource(ADDRESS_PREFIX + encodeURIComponent(targetId), {
+            kind: TAB_KIND, revealIfOpened: true,
+          });
+        } else {
+          sb.openTab(TAB_KIND, { revealIfOpened: true });
+        }
+        if (targetId !== undefined) {
+          clearDismissed(targetId);
+          provisioned.add(targetId);
+        }
       } catch (e) {
-        console.error('[subagent-panel] openTab failed:', e);
+        console.error('[agent-workbench] open failed:', e);
       }
+    }
+
+    /** 只有当前屏上会话的活动标签确为本工作台时，第二次点击才收起。 */
+    function isWorkbenchVisible(sb, targetId) {
+      try {
+        if (typeof sb.isExpanded !== 'function' || !sb.isExpanded()) return false;
+        if (typeof sb.active !== 'function') return false;
+        const active = sb.active();
+        if (!active || active.kind !== TAB_KIND) return false;
+        if (targetId !== undefined && currentSessionOf(sb) !== targetId) return false;
+        return true;
+      } catch (e) { return false; }
+    }
+
+    /** 可见则收起整个右侧栏，否则打开或切换到工作台；不关闭工作台标签。 */
+    function togglePanelForCurrentSession(sessionId) {
+      const sb = getPluginService('sidebarRight');
+      if (sb === undefined) return;
+      const targetId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : currentSessionOf(sb);
+      if (isWorkbenchVisible(sb, targetId) && typeof sb.toggleExpanded === 'function') {
+        try { sb.toggleExpanded(); }
+        catch (e) { console.error('[agent-workbench] collapse failed:', e); }
+        return;
+      }
+      openPanelForCurrentSession(targetId);
     }
 
     /* ------------------------------------------------------------------ */
@@ -237,13 +282,49 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ */
 
     const DICT_ZH = {
-      'panel.title': '子智能体',
+      'panel.title': '智能体工作台',
+      'graph.start': '开始',
+      'graph.truncated': '还有更多节点未显示',
+      'graph.loadMore': '加载更多',
+      'jobs.title': '后台任务',
+      'jobs.empty': '暂无后台任务',
+      'jobs.unavailable': '后台任务不可用',
+      'jobs.loading': '正在加载后台任务…',
+      'jobs.stop': '停止',
+      'jobs.stopping': '正在停止…',
+      'jobs.stopFailed': '停止失败',
+      'jobs.expand': '展开输出',
+      'jobs.collapse': '收起输出',
+      'jobs.copy': '复制输出',
+      'jobs.copied': '已复制',
+      'jobs.copyFailed': '复制失败',
+      'jobs.noOutput': '暂无输出',
+      'jobs.gap': '输出有缺口',
+      'jobs.error': '输出读取失败',
+      'jobs.output': '输出',
+      'jobs.bytes': '{value}',
+      'jobs.started': '开始于',
+      'jobs.finished': '结束于',
+      'jobs.statusRunning': '运行中',
+      'jobs.statusStopping': '正在停止',
+      'jobs.statusCompleted': '已完成',
+      'jobs.statusKilled': '已停止',
+      'jobs.statusFailed': '失败',
+      'jobs.history': '已结束 {count}',
+      'jobs.showHistory': '展开历史',
+      'jobs.hideHistory': '收起历史',
+      'jobs.historyOutputGone': '历史输出已释放',
+      'split.adjust': '调整上下栏大小',
+      'split.reset': '恢复默认分栏',
+      'header.short': '工作台',
+      'header.open': '打开或收起智能体工作台：查看子智能体状态与对话',
+      'header.hint': '打开或收起智能体工作台，查看当前会话的子智能体状态与对话',
       'panel.guideDesc': '查看当前会话的子智能体：状态、用量与对话预览',
-      'panel.close': '关闭面板',
       'panel.refresh': '刷新',
       'panel.empty': '暂无子智能体',
       'panel.idle': '尚未加载子智能体',
       'panel.loading': '正在加载…',
+      'panel.migration': '会话需要迁移，暂不支持此版本',
       'progress.completed': '{count} 已完成',
       'progress.active': '{count} 进行中',
       'progress.failed': '{count} 未正常结束',
@@ -262,17 +343,13 @@ window.__ModuleLoader__.load({
       'action.dismiss': '知道了',
       'action.clearRow': '从面板清除「{label}」',
       'action.clearFinished': '清除已结束',
-      'action.clearFailed': '清失败',
-      'action.clearFailedHint': '一键清理未正常结束的子代理',
-      'action.clearCompleted': '清完成',
-      'action.clearCompletedHint': '一键清理已正常完成的子代理',
       'action.restoreAll': '全部恢复',
       'action.stop': '停止',
       'action.stopHint': '终止这个正在运行的子代理',
       'action.clearBlocked': '运行中不可清除，请先停止',
+      'action.floatCompare': '悬浮对照：将子智能体对话分别打开为独立浮窗',
       'hidden.count': '已隐藏 {count}',
       'hidden.note': '清除只影响本面板显示，未删除任何会话',
-      'detail.openMain': '在主面板打开',
       'detail.openAside': '在侧栏打开会话',
       'detail.transcript': '对话预览',
       'detail.loading': '正在读取对话…',
@@ -283,12 +360,32 @@ window.__ModuleLoader__.load({
       'detail.empty': '该子智能体暂无对话内容',
       'detail.streaming': '正在生成…',
       'meta.duration': '活跃 {value}',
+      'meta.durationLabel': '活跃耗时',
+      'time.justNow': '刚刚',
+      'time.minutes': '{count} 分钟前',
+      'time.hours': '{count} 小时前',
+      'time.days': '{count} 天前',
+      'token.total': 'Token 合计',
+      'token.input': '输入',
+      'token.output': '输出',
+      'token.cacheRead': '缓存读取',
+      'token.cacheWrite': '缓存写入',
+      'popover.close': '关闭详情',
+      'popover.pin': '固定详情',
+      'popover.unpin': '取消固定',
+      'popover.maxPinned': '最多同时固定 {count} 个悬浮窗',
+      'menu.float': '打开独立浮窗',
+      'menu.open': '打开',
+      'menu.openFloat': '在新窗口打开',
+      'menu.delete': '删除',
+      'error.render': '工作台渲染出错，请重试',
       'transcript.jump': '跳到最新',
       'card.loading': '读取中…',
       'card.empty': '暂无内容',
       'card.failed': '对话不可读',
       'card.provider': '供应商',
       'card.model': '模型',
+      'card.mode': '模式',
       'role.user': '用户',
       'role.assistant': '子智能体',
       'branch.expand': '展开子级',
@@ -303,13 +400,49 @@ window.__ModuleLoader__.load({
     };
 
     const DICT_EN = {
-      'panel.title': 'Subagents',
+      'panel.title': 'Agent Workbench',
+      'graph.start': 'Start',
+      'graph.truncated': 'More nodes are not shown',
+      'graph.loadMore': 'Load more',
+      'jobs.title': 'Background jobs',
+      'jobs.empty': 'No background jobs',
+      'jobs.unavailable': 'Background jobs unavailable',
+      'jobs.loading': 'Loading background jobs…',
+      'jobs.stop': 'Stop',
+      'jobs.stopping': 'Stopping…',
+      'jobs.stopFailed': 'Stop failed',
+      'jobs.expand': 'Show output',
+      'jobs.collapse': 'Hide output',
+      'jobs.copy': 'Copy output',
+      'jobs.copied': 'Copied',
+      'jobs.copyFailed': 'Copy failed',
+      'jobs.noOutput': 'No output',
+      'jobs.gap': 'Output has a gap',
+      'jobs.error': 'Output read failed',
+      'jobs.output': 'Output',
+      'jobs.bytes': '{value}',
+      'jobs.started': 'Started',
+      'jobs.finished': 'Finished',
+      'jobs.statusRunning': 'Running',
+      'jobs.statusStopping': 'Stopping',
+      'jobs.statusCompleted': 'Completed',
+      'jobs.statusKilled': 'Stopped',
+      'jobs.statusFailed': 'Failed',
+      'jobs.history': 'Finished {count}',
+      'jobs.showHistory': 'Show history',
+      'jobs.hideHistory': 'Hide history',
+      'jobs.historyOutputGone': 'Historical output is no longer available',
+      'split.adjust': 'Resize panels',
+      'split.reset': 'Reset split',
+      'header.short': 'Workbench',
+      'header.open': 'Open or collapse Agent Workbench: inspect subagent activity and conversations',
+      'header.hint': 'Open or collapse Agent Workbench to inspect this session\'s subagent activity and conversations',
       'panel.guideDesc': 'Inspect this session\'s subagents: state, usage, and a conversation preview',
-      'panel.close': 'Close panel',
       'panel.refresh': 'Refresh',
       'panel.empty': 'No subagents',
       'panel.idle': 'Subagents not loaded',
       'panel.loading': 'Loading…',
+      'panel.migration': 'Session migration is required and is not supported by this version',
       'progress.completed': '{count} completed',
       'progress.active': '{count} running',
       'progress.failed': '{count} ended abnormally',
@@ -328,17 +461,13 @@ window.__ModuleLoader__.load({
       'action.dismiss': 'Dismiss',
       'action.clearRow': 'Clear "{label}" from the panel',
       'action.clearFinished': 'Clear finished',
-      'action.clearFailed': 'Clear failed',
-      'action.clearFailedHint': 'Clear every subagent that ended abnormally',
-      'action.clearCompleted': 'Clear done',
-      'action.clearCompletedHint': 'Clear every subagent that completed normally',
       'action.restoreAll': 'Restore all',
       'action.stop': 'Stop',
       'action.stopHint': 'Stop this running subagent',
       'action.clearBlocked': 'Running — stop it before clearing',
+      'action.floatCompare': 'Float for comparison: open each subagent conversation in its own floating window',
       'hidden.count': '{count} hidden',
       'hidden.note': 'Clearing only hides rows here; no session is deleted',
-      'detail.openMain': 'Open in main view',
       'detail.openAside': 'Open the conversation in the sidebar',
       'detail.transcript': 'Transcript preview',
       'detail.loading': 'Loading conversation…',
@@ -349,12 +478,32 @@ window.__ModuleLoader__.load({
       'detail.empty': 'No conversation content yet',
       'detail.streaming': 'Generating…',
       'meta.duration': 'active {value}',
+      'meta.durationLabel': 'Active duration',
+      'time.justNow': 'just now',
+      'time.minutes': '{count}m ago',
+      'time.hours': '{count}h ago',
+      'time.days': '{count}d ago',
+      'token.total': 'Total tokens',
+      'token.input': 'Input',
+      'token.output': 'Output',
+      'token.cacheRead': 'Cache read',
+      'token.cacheWrite': 'Cache write',
+      'popover.close': 'Close details',
+      'popover.pin': 'Pin details',
+      'popover.unpin': 'Unpin details',
+      'popover.maxPinned': 'At most {count} details can be pinned at once',
+      'menu.float': 'Open floating window',
+      'menu.open': 'Open',
+      'menu.openFloat': 'Open in new window',
+      'menu.delete': 'Delete',
+      'error.render': 'Workbench failed to render — retry',
       'transcript.jump': 'Jump to latest',
       'card.loading': 'Loading…',
       'card.empty': 'No content yet',
       'card.failed': 'Conversation unavailable',
       'card.provider': 'via',
       'card.model': 'model',
+      'card.mode': 'Mode',
       'role.user': 'User',
       'role.assistant': 'Subagent',
       'branch.expand': 'Expand branch',
@@ -545,7 +694,7 @@ window.__ModuleLoader__.load({
         if (nested.state !== 'ready' || nested.entries.length === 0) return;
         liftHiddenLevels(listState, statuses, nested.entries, hiddenSet, level + 1)
           .forEach(function (child) {
-            out.push(Object.assign({}, child, { lifted: true }));
+            out.push(Object.assign({}, child, { lifted: true, actualParentId: child.actualParentId || entry.id }));
           });
       });
       return out;
@@ -578,28 +727,15 @@ window.__ModuleLoader__.load({
       return nested !== undefined && nested.length > 0;
     }
 
-    function childCatalogFailed(entry, listState) {
-      if (entry.mode === 'external') return false;
-      const projection = listState.projectionsBySession[entry.id];
-      return projection !== undefined && projection.state === 'error';
-    }
-
-    /**
-     * 可见层级中是否还有运行中的子代理（决定是否启动秒级时钟）。
-     * 已从面板清除的行不计入，否则隐藏一个运行中的子级会让面板永远每秒重渲染。
-     */
-    /**
-     * 一次遍历同时回答三个问题：有没有在跑的、有没有刚完成的、有没有失败的。
-     * 之前这三个问题各走一遍整棵树，每次渲染就是三次全树扫描；合并成一次。
-     * 默认全展开，所以沿两条边下探：未折叠的分支、被清除但子级被上提的分支。
-     */
-    function scanTree(listState, statuses, rootId, collapsed, hidden, now) {
+    /** 一次遍历回答运行、刚完成、已结束三类状态；已清除行不参与秒级计时。 */
+    function scanTree(listState, statuses, rootId, collapsed, hidden, now, limit) {
+      const maxNodes = typeof limit === 'number' && limit > 0 ? limit : 200;
       const hiddenSet = hidden || new Set();
       const collapsedSet = collapsed || new Set();
-      const result = { running: false, flashing: false, failed: false, completed: false, other: false };
+      const result = { running: false, flashing: false, finished: false };
       const seen = new Set();
       const queue = [rootId];
-      while (queue.length > 0 && seen.size < 200) {
+      while (queue.length > 0 && seen.size < maxNodes) {
         const id = queue.shift();
         if (typeof id !== 'string' || seen.has(id)) continue;
         seen.add(id);
@@ -609,9 +745,7 @@ window.__ModuleLoader__.load({
           if (hiddenSet.has(entry.id)) { queue.push(entry.id); continue; }
           const state = entryState(entry, listState, statuses);
           if (state === 'running') result.running = true;
-          else if (state === 'failed') result.failed = true;
-          else if (state === 'completed') result.completed = true;
-          else result.other = true;
+          else result.finished = true;
           if (state !== 'running' && isFreshlyCompleted(entry, listState, statuses, now)) result.flashing = true;
           if (!collapsedSet.has(entry.id)) queue.push(entry.id);
         }
@@ -623,13 +757,14 @@ window.__ModuleLoader__.load({
      * 已加载、且在树里可达的所有层级（根 + 未被折叠的分支 + 被清除分支的子级）。
      * 供「刷新全部」与「清除已结束」使用；有上限，避免异常数据下的爆炸。
      */
-    function collectLevelIds(listState, statuses, rootId, collapsed, hidden) {
+    function collectLevelIds(listState, statuses, rootId, collapsed, hidden, limit) {
+      const maxNodes = typeof limit === 'number' && limit > 0 ? limit : 200;
       const hiddenSet = hidden || new Set();
       const collapsedSet = collapsed || new Set();
       const out = [];
       const seen = new Set();
       const queue = [rootId];
-      while (queue.length > 0 && seen.size < 200) {
+      while (queue.length > 0 && seen.size < maxNodes) {
         const id = queue.shift();
         if (typeof id !== 'string' || seen.has(id)) continue;
         seen.add(id);
@@ -689,26 +824,14 @@ window.__ModuleLoader__.load({
         .concat(rest.map(function (item) { return item.entry; }));
     }
 
-    /**
-     * 每张卡片「最后一次活动」的真实时间（毫秒），由卡片自己的事件流写入。
-     * 事件都带 wall-clock `time`，所以子代理结束的那一刻就是它最后一个事件的时间 ——
-     * 这比会话摘要的 updatedAt 可靠得多（后者可能被标题等无关写入刷新，也可能压根不存在）。
-     */
-    const lastEventTimes = {};
-
     /** 上一次观察到的状态，用来识别「运行中 → 完成」这次跃迁。 */
     const observedStates = {};
 
-    /** 卡片的完成时刻：优先用事件流里的真实时间，其次用跃迁发生的那一刻。 */
+    /** 卡片的完成时刻：优先用投影里的真实结束时间，其次用跃迁发生的那一刻。 */
     const completionTimes = {};
 
-    /**
-     * 记录状态跃迁。
-     * 之前只靠事件流时间判断，而那是由卡片订阅回调异步写入的：子代理结束的那一次
-     * 渲染里缓存还没更新，`flashing` 判为 false，秒级时钟随即停下，之后再没人触发
-     * 渲染 —— 彩环就永远不出现。所以跃迁发生时就地记下时间，不依赖回调先后。
-     */
-    function noteCompletion(entry, state, now) {
+    /** 记录状态跃迁，不依赖任何子会话事件订阅。 */
+    function noteCompletion(entry, listState, statuses, state, now) {
       const id = entry.id;
       const previous = observedStates[id];
       observedStates[id] = state;
@@ -716,20 +839,20 @@ window.__ModuleLoader__.load({
         if (state !== 'running') delete completionTimes[id];
         return;
       }
-      const fromEvents = lastEventTimes[id];
-      if (typeof fromEvents === 'number' && isFinite(fromEvents)) {
-        completionTimes[id] = fromEvents;
+      const timing = projectionValue(listState, id, 'subagentTiming');
+      const endedAt = timing && timing.lastTurnEndedAt;
+      if (typeof endedAt === 'number' && isFinite(endedAt)) {
+        completionTimes[id] = endedAt;
         return;
       }
       if (typeof completionTimes[id] === 'number') return;
-      // 没有事件时间时，只认「亲眼看到它从运行中变成完成」；挂载时就已完成的不闪。
       if (previous === 'running' && typeof now === 'number') completionTimes[id] = now;
     }
 
     /** 刚完成（30 秒内）的卡片才闪彩环。 */
     function isFreshlyCompleted(entry, listState, statuses, now) {
       const state = entryState(entry, listState, statuses);
-      noteCompletion(entry, state, now);
+      noteCompletion(entry, listState, statuses, state, now);
       if (state !== 'completed') return false;
       const at = completionTimes[entry.id];
       if (typeof at !== 'number' || !isFinite(at)) return false;
@@ -739,45 +862,78 @@ window.__ModuleLoader__.load({
     }
 
     /** 事件流读到新的最后事件时间时同步一次完成时刻（用于挂载时就已完成的卡片）。 */
-    function syncCompletionFromEvents(childId, eventTime, now) {
-      lastEventTimes[childId] = eventTime;
-      if (observedStates[childId] === 'completed') completionTimes[childId] = eventTime;
-    }
-
     /** 可见范围里是否还有刚完成、正在闪条带的卡片（用于让秒级时钟多跑一分钟）。 */
 
     /* ------------------------------------------------------------------ */
     /* 刷新与动作                                                          */
     /* ------------------------------------------------------------------ */
 
-    function refreshOne(id) {
-      const sessions = PLUGIN_CTX && PLUGIN_CTX.sessions;
-      if (!sessions || !id) return Promise.resolve();
-      return Promise.resolve()
-        .then(function () { return sessions.refreshProjections(id); })
-        .catch(function (error) {
-          console.error('[subagent-panel] refresh projections failed:', error);
-        });
+    const refreshInFlight = new Map();
+    const refreshCooldown = new Map();
+    const refreshWaiters = [];
+    const MAX_REFRESH_CONCURRENT = 6;
+    let refreshActive = 0;
+
+    function acquireRefreshSlot() {
+      if (refreshActive < MAX_REFRESH_CONCURRENT) {
+        refreshActive++;
+        return Promise.resolve();
+      }
+      return new Promise(function (resolve) { refreshWaiters.push(resolve); });
     }
 
-    function prepareLevel(parentId) {
-      return refreshOne(parentId).then(function () {
-        const sessions = PLUGIN_CTX && PLUGIN_CTX.sessions;
-        if (!sessions) return undefined;
-        const snap = sessions.list.getSnapshot();
-        const parent = snap.projectionsBySession[parentId];
-        if (parent === undefined || parent.state !== 'ready') return undefined;
-        const entries = parent.values ? parent.values.subagentCatalog : undefined;
-        if (!Array.isArray(entries)) return undefined;
-        let chain = Promise.resolve();
-        entries.forEach(function (entry) {
-          if (entry.mode === 'external') return;
-          const child = snap.projectionsBySession[entry.id];
-          if (child !== undefined && (child.state === 'migration-required' || child.state === 'error')) return;
-          chain = chain.then(function () { return refreshOne(entry.id); });
+    function releaseRefreshSlot() {
+      refreshActive = Math.max(0, refreshActive - 1);
+      const next = refreshWaiters.shift();
+      if (next) {
+        refreshActive++;
+        next();
+      }
+    }
+
+    function refreshOne(id, force) {
+      const sessions = PLUGIN_CTX && PLUGIN_CTX.sessions;
+      if (!sessions || !id) return Promise.resolve();
+      const existing = refreshInFlight.get(id);
+      if (existing) return existing;
+      const last = refreshCooldown.get(id) || 0;
+      if (force !== true && Date.now() - last < 30000) return Promise.resolve();
+      const pending = acquireRefreshSlot()
+        .then(function () {
+          refreshCooldown.set(id, Date.now());
+          return sessions.refreshProjections(id);
+        })
+        .catch(function (error) {
+          refreshCooldown.delete(id);
+          console.error('[agent-workbench] refresh projections failed:', error);
+        })
+        .finally(function () {
+          refreshInFlight.delete(id);
+          releaseRefreshSlot();
         });
-        return chain;
-      });
+      refreshInFlight.set(id, pending);
+      return pending;
+    }
+
+    /** 最多 6 个并发，避免打开面板时串行等待，也避免请求风暴。 */
+    function refreshMany(ids, force) {
+      const unique = Array.from(new Set(ids.filter(function (id) { return typeof id === 'string' && id !== ''; })));
+      let cursor = 0;
+      const worker = function () {
+        const next = function () {
+          if (cursor >= unique.length) return Promise.resolve();
+          const id = unique[cursor++];
+          return refreshOne(id, force).then(next);
+        };
+        return next();
+      };
+      const count = Math.min(6, unique.length);
+      return Promise.all(Array.from({ length: count }, worker));
+    }
+
+    function prepareLevel(parentId, force) {
+      // 当前层级只刷新一次；直接子级由 GraphView 按缺失投影统一加载，避免挂载重复刷新。
+      return refreshOne(parentId, force);
     }
 
     /**
@@ -825,32 +981,6 @@ window.__ModuleLoader__.load({
       return undefined;
     }
 
-    function navState() {
-      // 服务探测绝不能把整个面板拖垮：任何一个探测抛错都退回「不可用」，
-      // 由调用方隐藏对应按钮即可。历史上就是这里抛错导致插槽条目整块崩掉。
-      try {
-        const ws = getPluginService('uiWorkspace');
-        const sb = getPluginService('sidebarRight');
-        return {
-          mainAvailable: ws !== undefined && typeof ws.openSession === 'function',
-          asideAvailable: sb !== undefined && typeof sb.openResource === 'function',
-        };
-      } catch (e) {
-        console.error('[subagent-panel] capability probe failed; degrading:', e);
-        return { mainAvailable: false, asideAvailable: false };
-      }
-    }
-
-    function openMain(address) {
-      const target = getPluginService('uiWorkspace');
-      if (target === undefined || typeof target.openSession !== 'function') {
-        console.error('[subagent-panel] uiWorkspace unavailable; cannot open child in main view');
-        return;
-      }
-      try { target.openSession(address); }
-      catch (e) { console.error('[subagent-panel] openSession failed:', e); }
-    }
-
     function subagentChatAddress(address) {
       const query = new URLSearchParams({
         parent: address.parentSessionId,
@@ -863,11 +993,382 @@ window.__ModuleLoader__.load({
     function openAside(address) {
       const target = getPluginService('sidebarRight');
       if (target === undefined || typeof target.openResource !== 'function') {
-        console.error('[subagent-panel] sidebarRight unavailable; cannot open child conversation');
+        console.error('[agent-workbench] sidebarRight unavailable; cannot open child conversation');
         return;
       }
-      try { target.openResource(subagentChatAddress(address), { kind: 'subagentchat' }); }
-      catch (e) { console.error('[subagent-panel] openResource failed:', e); }
+      try { target.openResource(subagentChatAddress(address), { kind: 'subagentchat', destination: 'sidebar' }); }
+      catch (e) { console.error('[agent-workbench] openResource failed:', e); }
+    }
+
+    /**
+     * 新浮窗的默认矩形：宿主 destination:'float' 的级联默认只有 380×300。
+     * 用户要求默认宽×1.5、高×2 → 570×600；位置靠右居中，宿主再自行夹取进视口。
+     */
+    function defaultFloatRect() {
+      const width = 570;
+      const height = 600;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : width + 120;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : height + 80;
+      return {
+        x: Math.max(16, vw - width - 48),
+        y: Math.max(24, Math.round((vh - height) / 2)),
+        width: Math.min(width, Math.max(220, vw - 32)),
+        height: Math.min(height, Math.max(140, vh - 32)),
+      };
+    }
+
+    /**
+     * 用明确矩形把某个 subagentchat 标签转成浮动面板。
+     * openResource 的 destination:'float' 不支持矩形，只能 destination:'sidebar'
+     * 打开后调 sidebarRight.float(tabId, rect)——tabId 与内容都保留，只是一次移动。
+     */
+    function floatChatWithRect(sb, contentId, fallbackTabId) {
+      if (typeof sb.float !== 'function' || !sb.openTabs || typeof sb.openTabs.getSnapshot !== 'function') return false;
+      let tabId = fallbackTabId;
+      try {
+        const entry = sb.openTabs.getSnapshot().find(function (item) {
+          return item && item.kind === 'subagentchat' && item.contentId === contentId;
+        });
+        if (entry && entry.tabId) tabId = entry.tabId;
+      } catch (e) { /* 找不到时用调用方给的 id */ }
+      if (tabId === undefined) return false;
+      sb.float(tabId, defaultFloatRect());
+      return true;
+    }
+
+    /** 同一地址直接开成独立浮动面板（右键菜单“在新窗口打开”），默认 570×600、右下角可缩放。 */
+    function openAsideFloat(address) {
+      const target = getPluginService('sidebarRight');
+      if (target === undefined || typeof target.openResource !== 'function') {
+        console.error('[agent-workbench] sidebarRight unavailable; cannot open floating conversation');
+        return;
+      }
+      try {
+        const chatAddress = subagentChatAddress(address);
+        target.openResource(chatAddress, { kind: 'subagentchat', destination: 'sidebar' });
+        floatChatWithRect(target, chatAddress);
+      } catch (e) { console.error('[agent-workbench] openResource float failed:', e); }
+    }
+
+    /**
+     * 挂到 document.body 的传送门：右侧面板整体是 z-index 10 的堆叠上下文，
+     * 框架分栏拖拽条故意压在它上面（z-index 11）。悬浮窗留在面板内时
+     * z-index 再高也赢不了拖拽条（命中测试永远落到下层）。传送到 body 后
+     * z-index 1000 在根层级生效，才能真正盖住下层交互。
+     * react-dom 不在模块表里时回退为面板内渲染（旧行为）。
+     */
+    function BodyPortal(props) {
+      if (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' && document.body) {
+        return ReactDOM.createPortal(props.children, document.body);
+      }
+      return props.children;
+    }
+
+    function useSidebarOpenTabs() {
+      const sb = getPluginService('sidebarRight');
+      const subscribe = React.useCallback(function (listener) {
+        return sb && sb.openTabs ? sb.openTabs.subscribe(listener) : function () {};
+      }, [sb]);
+      const getSnapshot = React.useCallback(function () {
+        return sb && sb.openTabs ? sb.openTabs.getSnapshot() : [];
+      }, [sb]);
+      return React.useSyncExternalStore(subscribe, getSnapshot);
+    }
+
+    function subagentChatTabs(rootId) {
+      if (rootId === undefined) return [];
+      const sb = getPluginService('sidebarRight');
+      if (!sb || !sb.openTabs || typeof sb.openTabs.getSnapshot !== 'function') return [];
+      try {
+        return sb.openTabs.getSnapshot().filter(function (entry) {
+          return entry && entry.sessionId === rootId && entry.kind === 'subagentchat' && entry.contentId;
+        });
+      } catch (e) { return []; }
+    }
+
+    function floatSubagentChats(rootId) {
+      const sb = getPluginService('sidebarRight');
+      if (!sb || typeof sb.openResource !== 'function') return 0;
+      const tabs = subagentChatTabs(rootId);
+      tabs.forEach(function (tab) {
+        try { sb.openResource(tab.contentId, { kind: 'subagentchat', destination: 'float' }); }
+        catch (e) { console.error('[agent-workbench] float compare failed:', e); }
+      });
+      return tabs.length;
+    }
+
+    /** 节点右键菜单：打开 / 在新窗口打开 / 停止 / 删除。 */
+    function NodeContextMenu(props) {
+      const node = props.node;
+      const t = props.t;
+      const address = { parentSessionId: node.parentId, childSessionId: node.id, mode: node.mode };
+      const running = node.state === 'running';
+      const run = function (fn) {
+        return function () { fn(); props.onClose(); };
+      };
+      const item = function (key, label, onClick, options) {
+        const opts = options || {};
+        if (opts.hidden) return null;
+        return h('button', {
+          key: key, type: 'button', role: 'menuitem', className: 'dawTabMenuItem',
+          disabled: opts.disabled === true,
+          title: opts.title,
+          onClick: run(onClick),
+        }, label);
+      };
+      const rows = [
+        item('open', t('menu.open'), function () { openAside(address); }, { hidden: node.inert }),
+        item('float', t('menu.openFloat'), function () { openAsideFloat(address); }, { hidden: node.inert }),
+        item('stop', t('action.stop'), function () { void requestStop(node.id).then(function (result) { if (!result.ok) props.reportError(t('action.stop') + ': ' + result.message); }); }, { hidden: node.inert || !running }),
+        item('delete', t('menu.delete'), function () { if (props.dismiss) props.dismiss(node.id); }, {
+          disabled: running,
+          title: running ? t('action.clearBlocked') : undefined,
+        }),
+      ].filter(Boolean);
+      const MENU_WIDTH = 180;
+      const estHeight = rows.length * 32 + 8;
+      const left = Math.max(8, Math.min(props.x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - MENU_WIDTH - 8));
+      const top = Math.max(8, Math.min(props.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - estHeight - 8));
+      return h('div', {
+        className: 'dawNodeMenu', 'data-daw-node-menu': '', role: 'menu',
+        'aria-label': node.label,
+        style: { left: left + 'px', top: top + 'px', width: MENU_WIDTH + 'px' },
+      }, rows);
+    }
+
+    function FloatSubagentMenuItem(props) {
+      if (!props.tab || props.tab.kind !== 'subagentchat') return null;
+      const t = makeT(props.t);
+      const openFloat = function () {
+        const sb = getPluginService('sidebarRight');
+        try {
+          if (sb && typeof sb.openResource === 'function' && props.tab.contentId) {
+            sb.openResource(props.tab.contentId, { kind: 'subagentchat', destination: 'sidebar' });
+            floatChatWithRect(sb, props.tab.contentId, props.tab.id);
+          } else if (sb && typeof sb.float === 'function') {
+            sb.float(props.tab.id, defaultFloatRect());
+          }
+        } catch (e) { console.error('[agent-workbench] float subagent failed:', e); }
+        if (typeof props.dismiss === 'function') props.dismiss();
+      };
+      return h('button', { type: 'button', role: 'menuitem', className: 'dawTabMenuItem', onClick: openFloat }, t('menu.float'));
+    }
+
+    /**
+     * subagent 浮窗任意边框缩放。宿主 dockkit 只给右下角一个隐形缩放角；
+     * 公开 API 也没有 resizeFloat（float(tabId, rect) 对已浮窗标签无效）。
+     * 这里挂一层 6px 边框热区（四边+四角）：拖动时只写面板的矩形变量做实时预览
+     * （`.float` 的静态布局由这些变量驱动，不写模型），松手时通过
+     * dock(paneId) → float(tabId, rect) 提交——tabId、内容与滚动位置都保留。
+     */
+    const FLOAT_RESIZE_MIN = { width: 220, height: 140 };
+
+    function floatResizeRect(start, mode, dx, dy) {
+      const right = start.x + start.width;
+      const bottom = start.y + start.height;
+      let width = start.width;
+      let height = start.height;
+      if (mode.indexOf('e') >= 0) width = start.width + dx;
+      if (mode.indexOf('w') >= 0) width = start.width - dx;
+      if (mode.indexOf('s') >= 0) height = start.height + dy;
+      if (mode.indexOf('n') >= 0) height = start.height - dy;
+      // 西/北方向固定右/下边缘：宽度先夹到不越左/上边界，再回推 x/y。
+      width = Math.max(FLOAT_RESIZE_MIN.width, Math.min(width, right - 8));
+      height = Math.max(FLOAT_RESIZE_MIN.height, Math.min(height, bottom - 24));
+      let x = mode.indexOf('w') >= 0 ? right - width : start.x;
+      let y = mode.indexOf('n') >= 0 ? bottom - height : start.y;
+      // 东/南方向固定左/上边缘：宽度夹到不越右/下视口边界。
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      width = Math.min(width, vw - 8 - x);
+      height = Math.min(height, vh - 8 - y);
+      x = Math.max(8, Math.min(x, vw - width - 8));
+      y = Math.max(24, Math.min(y, vh - height - 8));
+      return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+    }
+
+    function writeFloatRectVars(paneEl, rect) {
+      paneEl.style.setProperty('--dsh-dockkit-float-x', rect.x + 'px');
+      paneEl.style.setProperty('--dsh-dockkit-float-y', rect.y + 'px');
+      paneEl.style.setProperty('--dsh-dockkit-float-width', rect.width + 'px');
+      paneEl.style.setProperty('--dsh-dockkit-float-height', rect.height + 'px');
+    }
+
+    function tabIdOfChildSession(sb, childId) {
+      if (!sb || !sb.openTabs || typeof sb.openTabs.getSnapshot !== 'function') return undefined;
+      const prefix = 'dsh-resource://subagentchat/session/' + encodeURIComponent(childId);
+      try {
+        const entry = sb.openTabs.getSnapshot().find(function (item) {
+          return item && item.kind === 'subagentchat' && typeof item.contentId === 'string' &&
+            (item.contentId === prefix || item.contentId.indexOf(prefix + '?') === 0);
+        });
+        return entry && entry.tabId;
+      } catch (e) { return undefined; }
+    }
+
+    const FLOAT_EDGES = [
+      { key: 'n', cursor: 'ns-resize' },
+      { key: 's', cursor: 'ns-resize' },
+      { key: 'w', cursor: 'ew-resize' },
+      { key: 'e', cursor: 'ew-resize' },
+      { key: 'nw', cursor: 'nwse-resize' },
+      { key: 'ne', cursor: 'nesw-resize' },
+      { key: 'sw', cursor: 'nesw-resize' },
+      { key: 'se', cursor: 'nwse-resize' },
+    ];
+
+    function floatEdgeBoxes(rect) {
+      const edge = 6;
+      const corner = 14;
+      const right = rect.x + rect.width;
+      const bottom = rect.y + rect.height;
+      return {
+        n: { left: rect.x + corner, top: rect.y - 3, width: Math.max(0, rect.width - corner * 2), height: edge },
+        s: { left: rect.x + corner, top: bottom - 3, width: Math.max(0, rect.width - corner * 2), height: edge },
+        w: { left: rect.x - 3, top: rect.y + corner, width: edge, height: Math.max(0, rect.height - corner * 2) },
+        e: { left: right - 3, top: rect.y + corner, width: edge, height: Math.max(0, rect.height - corner * 2) },
+        nw: { left: rect.x - 3, top: rect.y - 3, width: corner, height: corner },
+        ne: { left: right - corner + 3, top: rect.y - 3, width: corner, height: corner },
+        sw: { left: rect.x - 3, top: bottom - corner + 3, width: corner, height: corner },
+        se: { left: right - corner + 3, top: bottom - corner + 3, width: corner, height: corner },
+      };
+    }
+
+    function installFloatResize() {
+      if (typeof document === 'undefined' || !document.body) return undefined;
+      const overlay = document.createElement('div');
+      overlay.className = 'dawFloatResizeLayer';
+      overlay.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(overlay);
+      const tracked = new Map(); // paneEl -> Map<edgeKey, handleEl>
+      let drag = null;
+      let timer = null;
+
+      const subagentFloatPanes = function () {
+        return Array.prototype.slice.call(document.querySelectorAll('[data-dockkit-float]')).filter(function (paneEl) {
+          return paneEl.querySelector('[data-sidebar-chat]') !== null;
+        });
+      };
+      const positionHandles = function (paneEl, handleSet) {
+        const rect = paneEl.getBoundingClientRect();
+        const boxes = floatEdgeBoxes(rect);
+        FLOAT_EDGES.forEach(function (part) {
+          const el = handleSet.get(part.key);
+          const box = boxes[part.key];
+          el.style.left = box.left + 'px';
+          el.style.top = box.top + 'px';
+          el.style.width = box.width + 'px';
+          el.style.height = box.height + 'px';
+        });
+      };
+      const syncPanels = function () {
+        if (drag !== null) return;
+        const panes = subagentFloatPanes();
+        tracked.forEach(function (handleSet, paneEl) {
+          if (panes.indexOf(paneEl) < 0) {
+            handleSet.forEach(function (el) { el.remove(); });
+            tracked.delete(paneEl);
+          }
+        });
+        panes.forEach(function (paneEl) {
+          let handleSet = tracked.get(paneEl);
+          if (handleSet === undefined) {
+            handleSet = new Map();
+            FLOAT_EDGES.forEach(function (part) {
+              const el = document.createElement('div');
+              el.className = 'dawFloatResizeHandle';
+              el.dataset.edge = part.key;
+              el.style.cursor = part.cursor;
+              el.addEventListener('pointerdown', function (event) { startDrag(event, paneEl, part.key); });
+              overlay.appendChild(el);
+              handleSet.set(part.key, el);
+            });
+            tracked.set(paneEl, handleSet);
+          }
+          positionHandles(paneEl, handleSet);
+        });
+      };
+      const startDrag = function (event, paneEl, mode) {
+        if (event.button !== undefined && event.button !== 0) return;
+        // currentTarget 只在按下事件的派发期有效，move/up 闭包里必须引用捕获的元素。
+        const target = event.currentTarget;
+        const rect = paneEl.getBoundingClientRect();
+        drag = { paneEl: paneEl, mode: mode, startX: event.clientX, startY: event.clientY, start: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }, pointerId: event.pointerId };
+        target.setPointerCapture(event.pointerId);
+        document.body.style.cursor = target.style.cursor;
+        const handleSet = tracked.get(paneEl);
+        const move = function (moveEvent) {
+          if (drag === null || moveEvent.pointerId !== drag.pointerId) return;
+          const next = floatResizeRect(drag.start, drag.mode, moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY);
+          drag.next = next;
+          writeFloatRectVars(paneEl, next);
+          if (handleSet) positionHandles(paneEl, handleSet);
+        };
+        const up = function (upEvent) {
+          if (drag === null || upEvent.pointerId !== drag.pointerId) return;
+          const next = drag.next;
+          const done = drag;
+          drag = null;
+          document.body.style.cursor = '';
+          if (typeof target.hasPointerCapture === 'function' && target.hasPointerCapture(upEvent.pointerId)) {
+            target.releasePointerCapture(upEvent.pointerId);
+          }
+          target.removeEventListener('pointermove', move);
+          target.removeEventListener('pointerup', up);
+          target.removeEventListener('pointercancel', up);
+          if (next) commitResize(done.paneEl, next);
+          syncPanels();
+        };
+        target.addEventListener('pointermove', move);
+        target.addEventListener('pointerup', up);
+        target.addEventListener('pointercancel', up);
+        event.preventDefault();
+      };
+      /** 松手提交：浮窗标签回驻靠泊再以新矩形浮出；之前收起的侧栏恢复原状。 */
+      const commitResize = function (paneEl, rect) {
+        const sb = getPluginService('sidebarRight');
+        if (!sb) return;
+        const paneId = paneEl.getAttribute('data-dockkit-float');
+        const childEl = paneEl.querySelector('[data-conversation-session]');
+        const childId = childEl ? childEl.getAttribute('data-conversation-session') : undefined;
+        const tabId = childId === undefined ? undefined : tabIdOfChildSession(sb, childId);
+        try {
+          const wasExpanded = typeof sb.isExpanded === 'function' ? sb.isExpanded() : true;
+          if (paneId && typeof sb.dock === 'function') sb.dock(paneId);
+          if (tabId && typeof sb.float === 'function') sb.float(tabId, rect);
+          if (!wasExpanded && typeof sb.isExpanded === 'function' && sb.isExpanded() && typeof sb.toggleExpanded === 'function') {
+            sb.toggleExpanded();
+          }
+        } catch (e) { console.error('[agent-workbench] float resize commit failed:', e); }
+      };
+      timer = (typeof setInterval === 'function' ? setInterval(syncPanels, 150) : null);
+      syncPanels();
+      return function () {
+        if (timer !== null) clearInterval(timer);
+        drag = null;
+        tracked.forEach(function (handleSet) { handleSet.forEach(function (el) { el.remove(); }); });
+        tracked.clear();
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      };
+    }
+
+    /**
+     * 渲染错误边界：任何渲染期异常显示可恢复提示，而不是让整个注册失活、整页白屏。
+     * 类组件是 React 唯一受支持的错误边界形态。
+     */
+    class ErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error: error }; }
+      componentDidCatch(error, info) { console.error('[agent-workbench] render failed:', error, info && info.componentStack); }
+      render() {
+        if (this.state.error) {
+          return h('div', { className: 'dspError', role: 'alert' },
+            h('span', null, localeT('error.render')),
+            h('button', { type: 'button', className: 'dspLinkButton', onClick: () => { this.setState({ error: null }); } }, localeT('panel.refresh')),
+          );
+        }
+        return this.props.children;
+      }
     }
 
     /**
@@ -879,7 +1380,7 @@ window.__ModuleLoader__.load({
     function requestStop(childSessionId) {
       const subagents = remoteSubagents();
       if (subagents === undefined) {
-        console.error('[subagent-panel] interruptByUser unavailable; cannot stop the subagent');
+        console.error('[agent-workbench] interruptByUser unavailable; cannot stop the subagent');
         return Promise.resolve({ ok: false, message: 'interruptByUser unavailable' });
       }
       return Promise.resolve()
@@ -887,355 +1388,15 @@ window.__ModuleLoader__.load({
         .then(function (result) {
           if (result && result.ok === false) {
             const message = result.error && result.error.message ? result.error.message : 'interrupt refused';
-            console.error('[subagent-panel] interruptByUser refused:', message);
+            console.error('[agent-workbench] interruptByUser refused:', message);
             return { ok: false, message: message };
           }
           return { ok: true };
         })
         .catch(function (e) {
-          console.error('[subagent-panel] interruptByUser failed:', e);
+          console.error('[agent-workbench] interruptByUser failed:', e);
           return { ok: false, message: (e && e.message) || 'interrupt failed' };
         });
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* 对话预览：保留 + 跟随最新                                           */
-    /* ------------------------------------------------------------------ */
-
-    function blocksText(blocks) {
-      if (!Array.isArray(blocks)) return '';
-      return blocks
-        .filter(function (b) { return b && b.type === 'text' && typeof b.text === 'string'; })
-        .map(function (b) { return b.text; })
-        .join('\n')
-        .trim();
-    }
-
-    /**
-     * 只挑真正由人写下的 user 消息。
-     * `user/message` 也承载 `agent.inject()` 注入的上下文（文件变更通知、skill 内容等），
-     * 那些人造的 user-role 消息不该在预览里被标成「用户」。
-     * 人写消息的 `source.kind === 'user'`；缺字段时按人写处理，避免旧日志丢内容。
-     */
-    function isHumanUserMessage(data) {
-      const source = data && data.source;
-      if (source === undefined || source === null) return true;
-      return source.kind === 'user';
-    }
-
-    /** 事件窗口里最后一个带时间戳的事件时间（wall clock 毫秒）。 */
-    function extractLastEventTime(win) {
-      const entries = (win && win.entries) || [];
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const row = entries[i];
-        if (row === null || typeof row !== 'object' || row.type !== 'event') continue;
-        const ev = row.event;
-        if (ev === null || typeof ev !== 'object') continue;
-        if (typeof ev.time === 'number' && isFinite(ev.time)) return ev.time;
-      }
-      return undefined;
-    }
-
-    /**
-     * 取最近几条消息。
-     * **从窗口尾部倒着扫，凑够条数就停**：早期版本每次都遍历整个事件窗口再切尾，
-     * 而卡片每个事件都会调一次，窗口长、卡片多时就是纯浪费。
-     * @param win - 事件窗口快照。
-     * @param limit - 需要多少条（默认详情抽屉的条数）。
-     */
-    function extractTranscript(win, limit) {
-      const max = typeof limit === 'number' && limit > 0 ? limit : TRANSCRIPT_LIMIT;
-      const entries = (win && win.entries) || [];
-      const out = [];
-      let i = entries.length - 1;
-      for (; i >= 0 && out.length < max; i--) {
-        const row = entries[i];
-        if (row === null || typeof row !== 'object' || row.type !== 'event') continue;
-        const ev = row.event;
-        if (ev === null || typeof ev !== 'object') continue;
-        if (ev.type === 'user/message') {
-          if (!isHumanUserMessage(ev.data)) continue;
-          const text = blocksText(ev.data && ev.data.content);
-          if (text) out.push({ role: 'user', text: text });
-        } else if (ev.type === 'assistant/message') {
-          const m = ev.data && ev.data.message;
-          const text = blocksText(m && m.content);
-          if (text) out.push({ role: 'assistant', text: text });
-        }
-      }
-      out.reverse();
-      return {
-        messages: out,
-        // 停在中途 => 前面还有更早的内容没取
-        omitted: Boolean(win && win.hasMore) || i >= 0,
-      };
-    }
-
-    function TranscriptPreview(props) {
-      const address = props.address;
-      const t = props.t;
-      const entry = props.entry;
-      const running = props.running === true;
-      const dataState = React.useState(null);
-      const data = dataState[0];
-      const setData = dataState[1];
-      const loadingState = React.useState(true);
-      const loading = loadingState[0];
-      const setLoading = loadingState[1];
-      const failedState = React.useState(false);
-      const failed = failedState[0];
-      const setFailed = failedState[1];
-      // 默认跟随最新；user 主动上滚则暂停跟随。
-      const stickState = React.useState(true);
-      const stick = stickState[0];
-      const setStick = stickState[1];
-      const boxRefStore = React.useState(null);
-      const boxRef = boxRefStore[0];
-      const setBoxRef = boxRefStore[1];
-      const external = entry.mode === 'external';
-
-      React.useEffect(function () {
-        if (external) { setLoading(false); return undefined; }
-        let alive = true;
-        let unsub = null;
-        let ref = null;
-        const teardown = function () {
-          alive = false;
-          if (unsub !== null) { try { unsub(); } catch (e0) {} unsub = null; }
-          if (ref !== null) {
-            try { ref.release(); } catch (e1) { /* 已释放 */ }
-            ref = null;
-          }
-        };
-        const sessions = PLUGIN_CTX && PLUGIN_CTX.sessions;
-        if (!sessions) { setFailed(true); setLoading(false); return teardown; }
-        let handle;
-        try {
-          handle = sessions.retain(address, { source: RETAIN_SOURCE });
-        } catch (e) {
-          console.error('[subagent-panel] retain failed:', e);
-          setFailed(true);
-          setLoading(false);
-          return teardown;
-        }
-        if (!alive) {
-          try { handle.release(); } catch (e) {}
-          return teardown;
-        }
-        ref = handle;
-        Promise.resolve(handle.ready).then(function () {
-          if (!alive) return;
-          const source = ref && ref.binding ? ref.binding.eventSource : undefined;
-          if (!source) { setFailed(true); setLoading(false); return; }
-          const pull = function () {
-            if (!alive) return;
-            try {
-              setData(extractTranscript(source.getSnapshot()));
-              setLoading(false);
-            } catch (e) {
-              console.error('[subagent-panel] transcript read failed:', e);
-              setFailed(true);
-              setLoading(false);
-            }
-          };
-          pull();
-          unsub = source.subscribe(pull);
-        }).catch(function (e) {
-          console.error('[subagent-panel] transcript open failed:', e);
-          if (alive) { setFailed(true); setLoading(false); }
-        });
-        return teardown;
-      }, [address.parentSessionId, address.childSessionId, address.mode, external]);
-
-      // 内容变化后，若处于跟随状态则贴到底部（运行中即「动态滚动显示最新消息」）。
-      const messageCount = data === null ? 0 : data.messages.length;
-      const lastText = data !== null && data.messages.length > 0
-        ? data.messages[data.messages.length - 1].text : '';
-      React.useEffect(function () {
-        const box = boxRef;
-        if (!box || !stick) return;
-        box.scrollTop = box.scrollHeight;
-      }, [messageCount, lastText, stick, boxRef]);
-
-      if (external) return h('p', { className: 'dspDetailNote' }, t('detail.externalBody'));
-      if (loading) return h('p', { className: 'dspDetailNote', role: 'status' }, t('detail.loading'));
-      if (failed) return h('p', { className: 'dspDetailError', role: 'alert' }, t('detail.failed'));
-
-      const messages = data === null ? [] : data.messages;
-      const rows = [];
-      if (messages.length === 0) {
-        rows.push(h('p', { key: 'empty', className: 'dspDetailNote' },
-          running ? t('detail.streaming') : t('detail.empty')));
-      }
-      messages.forEach(function (msg, index) {
-        rows.push(h('div', {
-          key: 'msg-' + index, className: 'dspMsg', 'data-role': msg.role,
-        },
-          h('span', { className: 'dspRole' },
-            msg.role === 'user' ? t('role.user') : t('role.assistant')),
-          h('span', { className: 'dspText' }, msg.text),
-        ));
-      });
-      if (data !== null && data.omitted) {
-        rows.push(h('p', { key: 'more', className: 'dspDetailNote' }, t('detail.more')));
-      }
-      return h('div', { className: 'dspTranscriptWrap' },
-        h('div', {
-          key: 'box',
-          className: 'dspTranscript',
-          ref: setBoxRef,
-          tabIndex: 0,
-          role: 'log',
-          // role="log" 本身隐含 polite；运行中每条增量都改列表，再显式 polite 会把
-          // 整条（视觉上被 clamp 的）消息反复读出来。所以显式关掉，靠视觉跟随表达。
-          'aria-live': 'off',
-          onScroll: function (event) {
-            const box = event && event.currentTarget ? event.currentTarget : boxRef;
-            if (!box) return;
-            const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
-            const next = distance < 24;
-            if (next !== stick) setStick(next);
-          },
-        }, rows),
-        (!stick && messages.length > 0)
-          ? h('button', {
-            key: 'jump', type: 'button', className: 'dspJump',
-            onClick: function () {
-              setStick(true);
-              const box = boxRef;
-              if (box) box.scrollTop = box.scrollHeight;
-            },
-          }, t('transcript.jump'))
-          : null,
-      );
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* 卡片内的「最近三行」                                                 */
-    /* ------------------------------------------------------------------ */
-
-    /** 卡片上显示多少行最新对话。 */
-    const CARD_LINES = 3;
-    /** 单行裁剪长度：卡片只要一行摘要，超长文本不该把 DOM 撑大。 */
-    const CARD_LINE_CHARS = 220;
-
-    /** 压平换行并截断，保证一条消息恰好占一行。 */
-    function oneLine(text, max) {
-      const flat = String(text).replace(/\s+/g, ' ').trim();
-      return flat.length > max ? flat.slice(0, max - 1) + '…' : flat;
-    }
-
-    /**
-     * 一张卡片底部的实时对话摘要：该子会话最近 3 条消息，每条一行。
-     * 与详情抽屉一样走 retain + eventSource 订阅，卸载必定 release()；
-     * 外部任务没有本地会话，不 retain，也不占位。
-     */
-    function CardPreview(props) {
-      const address = props.address;
-      const t = props.t;
-      const running = props.running === true;
-      const external = props.entry.mode === 'external';
-      const dataState = React.useState(null);
-      const data = dataState[0];
-      const setData = dataState[1];
-      const failedState = React.useState(false);
-      const failed = failedState[0];
-      const setFailed = failedState[1];
-
-      React.useEffect(function () {
-        if (external) return undefined;
-        let alive = true;
-        let unsub = null;
-        let ref = null;
-        const teardown = function () {
-          alive = false;
-          if (unsub !== null) { try { unsub(); } catch (e0) {} unsub = null; }
-          if (ref !== null) {
-            try { ref.release(); } catch (e1) { /* 已释放 */ }
-            ref = null;
-          }
-        };
-        const sessions = PLUGIN_CTX && PLUGIN_CTX.sessions;
-        if (!sessions) { setFailed(true); return teardown; }
-        let handle;
-        try {
-          handle = sessions.retain(address, { source: RETAIN_SOURCE });
-        } catch (e) {
-          console.error('[subagent-panel] card retain failed:', e);
-          setFailed(true);
-          return teardown;
-        }
-        if (!alive) {
-          try { handle.release(); } catch (e) {}
-          return teardown;
-        }
-        ref = handle;
-        Promise.resolve(handle.ready).then(function () {
-          if (!alive) return;
-          const source = ref && ref.binding ? ref.binding.eventSource : undefined;
-          if (!source) { setFailed(true); return; }
-          // 每个事件都会触发 pull，而 setState 会让整棵树重渲染一次。
-          // 多个子代理同时输出时这就是 N×M 次全树渲染 —— 之前把那台机器卡死的就是它。
-          // 所以只有「摘要内容真的变了」才 setState。
-          let lastSignature = null;
-          const pull = function () {
-            if (!alive) return;
-            try {
-              const snapshot = source.getSnapshot();
-              // 顺手记下最后一次事件的真实时间：它就是「完成时刻」的时间源。
-              const lastTime = extractLastEventTime(snapshot);
-              if (typeof lastTime === 'number') {
-                syncCompletionFromEvents(address.childSessionId, lastTime, Date.now());
-              }
-              const next = extractTranscript(snapshot, CARD_LINES);
-              const tail = next.messages.length > 0 ? next.messages[next.messages.length - 1] : undefined;
-              const signature = next.messages.length + '|' +
-                (tail === undefined ? '' : tail.role + ':' + tail.text.length + ':' + tail.text.slice(-24)) + '|' +
-                (next.omitted ? '1' : '0');
-              if (signature === lastSignature) return;
-              lastSignature = signature;
-              setData(next);
-            } catch (e) {
-              console.error('[subagent-panel] card preview read failed:', e);
-              setFailed(true);
-            }
-          };
-          pull();
-          unsub = source.subscribe(pull);
-        }).catch(function (e) {
-          console.error('[subagent-panel] card preview open failed:', e);
-          if (alive) setFailed(true);
-        });
-        return teardown;
-      }, [address.parentSessionId, address.childSessionId, address.mode, external]);
-
-      if (external) return null;
-
-      const messages = data === null ? [] : data.messages;
-      const lines = [];
-      if (failed) {
-        lines.push(h('div', { key: 'failed', className: 'dspLine', 'data-tone': 'muted' },
-          h('span', { key: 'text', className: 'dspLineText' }, t('card.failed'))));
-      } else if (data === null) {
-        lines.push(h('div', { key: 'loading', className: 'dspLine', 'data-tone': 'muted' },
-          h('span', { key: 'text', className: 'dspLineText' }, t('card.loading'))));
-      } else if (messages.length === 0) {
-        lines.push(h('div', { key: 'empty', className: 'dspLine', 'data-tone': 'muted' },
-          h('span', { key: 'text', className: 'dspLineText' },
-            running ? t('detail.streaming') : t('card.empty'))));
-      } else {
-        messages.slice(-CARD_LINES).forEach(function (msg, index) {
-          lines.push(h('div', {
-            key: 'line-' + index, className: 'dspLine', 'data-role': msg.role,
-          },
-            h('span', { key: 'role', className: 'dspLineRole' },
-              msg.role === 'user' ? t('role.user') : t('role.assistant')),
-            h('span', { key: 'text', className: 'dspLineText', title: msg.text },
-              oneLine(msg.text, CARD_LINE_CHARS)),
-          ));
-        });
-      }
-      return h('div', { className: 'dspCardLines' }, lines);
     }
 
     /* ------------------------------------------------------------------ */
@@ -1284,13 +1445,6 @@ window.__ModuleLoader__.load({
       ]);
     }
 
-    function CloseIcon(props) {
-      const size = props.size || 12;
-      return svgWrap(size, [
-        h('path', Object.assign({ key: 'p', d: 'M18 6 6 18M6 6l12 12', strokeWidth: 1.8 }, STROKE)),
-      ]);
-    }
-
     function RefreshIcon(props) {
       const size = props.size || 12;
       return svgWrap(size, [
@@ -1313,6 +1467,14 @@ window.__ModuleLoader__.load({
         h('path', Object.assign({ key: 'a', d: 'M3 6h18' }, STROKE)),
         h('path', Object.assign({ key: 'b', d: 'M8 6V4h8v2' }, STROKE)),
         h('path', Object.assign({ key: 'c', d: 'M6 6l1 14h10l1-14' }, STROKE)),
+      ]);
+    }
+
+    function PinIcon(props) {
+      const size = props.size || 12;
+      return svgWrap(size, [
+        h('path', Object.assign({ key: 'a', d: 'M9 3h6l1 7 3 3H5l3-3 1-7z' }, STROKE)),
+        h('path', Object.assign({ key: 'b', d: 'M12 13v8' }, STROKE)),
       ]);
     }
 
@@ -1358,11 +1520,146 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ */
 
     const CSS = [
+      // 原 Session panel 保留挂载和开关，只静态化活动岛、流光与过渡。
+      '[data-session-panel-toggle]{--motion:0s!important;}',
+      '[data-session-panel-toggle]>[class*="_part"]{display:none!important;}',
+      '[data-session-panel-toggle]>[class*="_glyph"]{grid-template-columns:1fr!important;}',
+      '[data-session-panel-toggle]>[class*="_glyph"]>*{padding-inline:6px!important;opacity:1!important;visibility:visible!important;}',
+      '[data-session-panel-toggle]>[class*="_glow"]{display:none!important;}',
+
+      '.dawHeaderActionWrap{position:relative;display:inline-flex;flex:0 1 auto;min-width:32px;max-width:min(320px,40vw);border-radius:var(--dsw-radius-sm,8px);}',
+      '.dawHeaderAction{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:1 1 auto;box-sizing:border-box;min-width:32px;max-width:min(320px,40vw);height:28px;padding:0 8px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:max-width 400ms cubic-bezier(0.2,0,0,1),color 120ms ease,background 120ms ease;}',
+      '.dawHeaderAction[data-active="false"]{max-width:160px;}',
+      '.dawHeaderAction[data-active="true"]{color:var(--dsw-alias-brand-primary);box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l2);}',
+      '.dawHeaderAction:focus-visible{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));color:var(--dsw-alias-label-primary);outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;}',
+      '@media(hover:hover){.dawHeaderAction:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));color:var(--dsw-alias-label-primary);}}',
+      '.dawHeaderDefault,.dawHeaderIsland,.dawHeaderPart{display:inline-flex;align-items:center;min-width:0;transition:opacity 400ms cubic-bezier(0.2,0,0,1);}',
+      '@starting-style{.dawHeaderDefault,.dawHeaderIsland{opacity:0;}}',
+      '.dawHeaderDefault{gap:5px;}',
+      '.dawHeaderIsland{gap:6px;}',
+      '.dawHeaderPart{gap:4px;font-size:13px;}',
+      '.dawHeaderPart+.dawHeaderPart{padding-inline-start:6px;border-inline-start:1px solid var(--dsw-alias-border-l1);}',
+      '.dawHeaderPartBadge{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600;line-height:1;}',
+      '.dawHeaderIslandTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.dawHeaderText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.dawHeaderCount{display:inline-block;min-width:1ch;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;animation:dawHeaderCount .52s cubic-bezier(.3,1.6,.5,1);}',
+      '@keyframes dawHeaderCount{from{scale:1.25;}}',
+      '.dawHeaderActionWrap[data-active="true"]::after{content:"";position:absolute;inset:0;box-sizing:border-box;border-radius:inherit;padding:1px;background:linear-gradient(110deg,transparent 35%,var(--dsw-alias-brand-primary) 50%,transparent 65%);background-size:250% 100%;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;opacity:.4;pointer-events:none;animation:dawHeaderGlow 4s linear infinite;}',
+      '@keyframes dawHeaderGlow{from{background-position:100% 0;}to{background-position:-150% 0;}}',
+      '@media(prefers-reduced-motion:reduce){.dawHeaderAction,.dawHeaderDefault,.dawHeaderIsland{transition:none;}.dawHeaderActionWrap[data-active="true"]::after,.dawHeaderCount{animation:none;}}',
+
+      '.dawGraphWrap{position:relative;display:flex;flex-direction:column;gap:4px;}',
+      '.dawGraph{position:relative;min-height:44px;padding-left:16px;}',
+      '.dawGraphEdges{position:absolute;inset:0;pointer-events:none;overflow:visible;}',
+      '.dawGraphEdge{stroke:var(--dsw-alias-border-l2);stroke-width:1.2;}',
+      '.dawGraphEdge[data-state="running"]{stroke:var(--dsw-alias-brand-primary);}',
+      '.dawGraphEdge[data-state="completed"]{stroke:var(--dsw-alias-state-success-primary);}',
+      '.dawGraphEdge[data-state="failed"]{stroke:var(--dsw-alias-state-error-primary);}',
+      '.dawGraphEdge[data-lifted="true"]{stroke-dasharray:4 3;}',
+      '.dawGraphNode{position:absolute;display:flex;align-items:stretch;gap:2px;}',
+      '.dawGraphNodeButton{display:flex;align-items:center;gap:5px;flex:1 1 auto;box-sizing:border-box;min-width:0;height:100%;padding:5px 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;text-align:left;cursor:pointer;transition:background 120ms ease,color 120ms ease,border-color 120ms ease;}',
+      '@media(hover:hover){.dawGraphNodeButton:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}}',
+      '.dawGraphNodeButton:focus-visible{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;}',
+      '.dawGraphNodeButton[data-state="failed"]{border-color:var(--dsw-alias-state-error-primary);}',
+      '.dawGraphNodeButton[data-flash="true"]{animation:dawGraphFlash 2.4s linear infinite;}',
+      '@keyframes dawGraphFlash{0%,100%{box-shadow:0 0 0 1px var(--dsw-alias-state-success-primary);}50%{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);}}',
+      '.dawGraphNodeButton[data-lifted="true"],.dawGraphNodeButton[aria-disabled="true"]{border-style:dashed;}',
+      '.dawGraphNodeButton[aria-disabled="true"]{cursor:default;opacity:.7;}',
+      '.dawGraphLabel{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);}',
+      '.dawGraphId{flex:none;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:10px;font-variant-numeric:tabular-nums;}',
+      '.dawGraphCount{flex:none;color:var(--dsw-alias-brand-primary);font-size:10px;font-weight:600;}',
+      '.dawGraphDisclosure{position:absolute;left:-13px;top:3px;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:pointer;}',
+      '.dawGraphDisclosure:focus-visible{color:var(--dsw-alias-label-primary);outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;}',
+      '.dawGraphDisclosure svg{transition:transform 120ms ease;}',
+      '.dawGraphNode:has(.dawGraphDisclosure[aria-expanded="false"]) .dawGraphDisclosure svg{transform:rotate(-90deg);}',
+      '.dawPopover{position:fixed;z-index:1000;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;max-width:calc(100vw - 16px);max-height:320px;overflow:auto;overscroll-behavior:contain;pointer-events:auto;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1));box-shadow:var(--dsw-alias-elevation-3,0 8px 24px rgba(0,0,0,.14));color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;}',
+      '.dawPopoverHead{position:sticky;top:0;z-index:1;display:flex;align-items:flex-start;gap:8px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1));}',
+      '.dawPopoverTitle{flex:1 1 auto;min-width:0;font-weight:600;overflow-wrap:anywhere;}',
+      '.dawPopover[data-pinned="true"] .dawPopoverTitle{cursor:grab;touch-action:none;user-select:none;}',
+      '.dawPopoverState{display:flex;align-items:center;gap:5px;color:var(--dsw-alias-label-secondary);}',
+      '.dawPopoverFields{display:flex;flex-direction:column;gap:4px;}',
+      '.dawPopoverRow{display:grid;grid-template-columns:minmax(72px,auto) minmax(0,1fr);gap:8px;}',
+      '.dawPopoverKey{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dawPopoverValue{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary);}',
+      '.dawTokenBreakdown{display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:11px;}',
+      '.dawPopoverActions{display:flex;gap:6px;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1);}',
+      '.dawTabMenuItem{display:flex;align-items:center;gap:6px;box-sizing:border-box;width:100%;min-height:var(--dsh-menu-row-height,32px);padding:6px 8px;border:0;border-radius:var(--dsw-radius-md,12px);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer;}',
+      '.dawTabMenuItem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));outline:none;}',
+      '@media(hover:hover){.dawTabMenuItem:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));}}',
+      '.dawNodeMenu{position:fixed;z-index:1100;display:flex;flex-direction:column;gap:1px;box-sizing:border-box;padding:4px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1));box-shadow:var(--dsw-alias-elevation-3,0 8px 24px rgba(0,0,0,.14));}',
+
+      // 浮动窗口右下角缩放角：宿主样式默认完全隐形，只有悬停面板或按下才显示，
+      // 用户根本发现不了可以拖边框调整大小。这里常亮提示并放大热区。
+      '[data-dockkit-float-resize]{width:28px;height:28px;}',
+      '[data-dockkit-float-resize]::after{opacity:.55;right:6px;bottom:6px;width:11px;height:11px;transition:opacity 120ms ease-out,border-color 120ms ease-out;}',
+      '@media(hover:hover){[data-dockkit-float-resize]:hover::after{opacity:1;}}',
+      // subagent 对话窗口（右侧栏或独立浮窗）隐藏输入区下方的统计栏。
+      '[data-sidebar-chat] [data-composer-dock]{display:none;}',
+      // 任意边框缩放热区：压在浮窗层（宿主浮窗位于 10~20 层级）之上、浮窗悬浮层之下。
+      '.dawFloatResizeLayer{position:fixed;inset:0;z-index:39;pointer-events:none;}',
+      '.dawFloatResizeHandle{position:fixed;z-index:39;pointer-events:auto;background:transparent;touch-action:none;user-select:none;}',
+      '.dawTabMenuItem:disabled{opacity:.45;cursor:default;}',
+      // 固定后的图钉：填充为实心，一眼可辨。
+      '.dawPopoverPin[data-pinned="true"]{color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));}',
+      '.dawPopoverPin[data-pinned="true"] svg,.dawPopoverPin[data-pinned="true"] svg *{fill:currentColor;stroke:none;}',
+      '@media(prefers-reduced-motion:reduce){.dawGraphNodeButton,.dawGraphNodeButton[data-flash="true"],.dawGraphDisclosure svg{transition:none;animation:none;}}',
+
+      '.dawSplit{display:flex;flex-direction:column;height:100%;min-height:0;}',
+      '.dawSplitTop{display:flex;flex-direction:column;min-height:120px;max-height:60%;overflow:auto;scrollbar-gutter:stable;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+      '.dawSplitTop[data-empty="true"]{min-height:36px;max-height:36px;}',
+      '.dawSplitBottom{display:flex;flex-direction:column;flex:1 1 auto;min-height:120px;overflow:auto;scrollbar-gutter:stable;}',
+      '.dawSplit[data-compact="true"]{overflow:auto;}',
+      '.dawSplit[data-compact="true"]>.dawSplitTop{height:auto!important;max-height:none;}',
+      '.dawSplit[data-compact="true"]>.dawSplitBottom{height:auto;}',
+      '.dawSplitDivider{position:relative;display:grid;place-items:center;flex:none;height:12px;cursor:row-resize;touch-action:none;user-select:none;outline:none;}',
+      '.dawSplitDivider::before{content:"";position:absolute;inset:-6px 0;}',
+      '.dawSplitDivider[hidden]{display:none;}',
+      '.dawSplitDivider>span{display:block;width:48px;height:2px;border-radius:2px;background:var(--dsw-alias-border-l2);}',
+      '.dawSplitDivider:focus-visible>span{background:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px var(--dsw-alias-brand-primary);}',
+      '.dawJobsPanel{display:flex;flex-direction:column;min-height:0;}',
+      '.dawJobsHeader{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:6px;box-sizing:border-box;flex:none;min-height:36px;padding:6px 8px 6px 12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);line-height:24px;}',
+      '.dawJobsLead{display:inline-flex;align-items:center;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dawSplitBottom>.dspHead{position:sticky;top:0;z-index:2;background:var(--dsw-alias-bg-layer-1);}',
+      '.dawJobsTitle{font-size:12px;font-weight:600;line-height:24px;}',
+      '.dawJobsCount{margin-left:auto;font-size:11px;line-height:24px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-variant-numeric:tabular-nums;}',
+      '.dawJobsList{display:flex;flex-direction:column;gap:4px;padding:0 6px 6px;container-type:inline-size;}',
+      '.dawJobsHistory{display:flex;flex-direction:column;gap:4px;}',
+      '.dawJobsHistoryTitle{display:flex;align-items:center;gap:6px;padding:2px 4px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:10px;line-height:15px;}',
+      '.dawJobsHistoryToggle{margin-left:auto;}',
+      '.dawJobRow{display:flex;flex-direction:column;align-items:stretch;gap:0;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1);box-shadow:0 1px 2px rgba(0,0,0,.04);transition:background 120ms ease,border-color 120ms ease,box-shadow 120ms ease;}',
+      '.dawJobRow[data-status="failed"]{border-color:var(--dsw-alias-state-error-primary);}',
+      '.dawJobRow[data-historical="true"]{opacity:.88;}',
+      '@media(hover:hover){.dawJobRow:hover{background:var(--dsw-alias-bg-layer-2);}}',
+      '.dawJobRow:has(.dawJobMain[aria-expanded="true"]){background:var(--dsw-alias-bg-layer-2);}',
+      '.dawJobRowHead{display:flex;align-items:center;gap:2px;min-width:0;min-height:32px;}',
+      '.dawJobMain{display:grid;grid-template-columns:14px minmax(0,1fr) minmax(0,auto) auto;align-items:center;gap:6px;flex:1 1 auto;min-width:0;min-height:32px;padding:4px 6px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:18px;text-align:left;cursor:pointer;}',
+      '.dawJobLineMain{display:contents;}',
+      '.dawJobStatusGlyph{display:inline-flex;align-items:center;justify-content:center;flex:none;width:14px;height:18px;}',
+      '.dawJobLineMeta{display:flex;align-items:center;gap:6px;flex:none;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);}',
+      '.dawJobLineMeta>span+span::before{content:"·";margin-right:6px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dawJobMain:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px;border-radius:var(--dsw-radius-sm,8px);}',
+      '.dawJobLabel{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:12px;font-weight:500;line-height:18px;}',
+      '.dawJobStatus{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;}',
+      '.dawJobTime,.dawJobStarted,.dawJobBytes{flex:none;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:10px;line-height:15px;font-variant-numeric:tabular-nums;white-space:nowrap;}',
+      '.dawJobTime{justify-self:end;}',
+      '.dawJobStarted{max-width:72px;overflow:hidden;text-overflow:ellipsis;}',
+      '.dawJobStop{display:inline-flex;align-items:center;justify-content:center;flex:none;align-self:center;width:24px;height:24px;margin-right:4px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:.65;}',
+      '@media(hover:hover){.dawJobStop:hover{color:var(--dsw-alias-state-error-primary);opacity:1;}}',
+      '.dawJobStop:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px;opacity:1;}',
+      '.dawJobStop:disabled{opacity:.45;cursor:default;}',
+      '.dawJobOutput{margin:2px 8px 6px 26px;padding:0;}',
+      '.dawJobOutputTools{display:flex;align-items:center;justify-content:space-between;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:11px;line-height:16px;}',
+      '.dawJobPre{box-sizing:border-box;max-height:160px;overflow:auto;margin:4px 0 0;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:11px/16px var(--dsw-font-mono,monospace);white-space:pre-wrap;overflow-wrap:anywhere;}',
+      '.dawJobNotice,.dawJobError{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dawJobError{color:var(--dsw-alias-state-error-primary);}',
+      '@container(max-width:420px){.dawJobMain{display:grid;grid-template-columns:14px minmax(0,1fr) auto;grid-template-rows:auto auto;gap:2px 6px;}.dawJobLabel{grid-column:2;grid-row:1;}.dawJobTime{grid-column:3;grid-row:1;}.dawJobLineMeta{grid-column:2 / 4;grid-row:2;overflow:hidden;}.dawJobStatus{max-width:none;}}',
+      '@media(prefers-reduced-motion:reduce){.dawSplitDivider,.dawJobRow{transition:none;}}',
+
       '.dspRoot{display:flex;flex-direction:column;box-sizing:border-box;height:100%;min-height:0;min-width:0;}',
-      '.dspHead{display:flex;align-items:center;gap:7px;flex:none;padding:6px 8px 6px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+      '.dspHead{display:flex;align-items:center;gap:7px;flex:none;min-width:0;padding:6px 8px 6px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
       '.dspLead{display:grid;place-items:center;flex:none;width:14px;height:24px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
       '.dspTitle{flex:none;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:24px;}',
-      '.dspProgress{flex:none;margin-inline-start:4px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:12px;line-height:20px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}',
+      '.dspProgress{flex:0 1 auto;min-width:0;margin-inline-start:4px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:12px;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;}',
       '.dspSpring{flex:1 1 auto;min-width:0;}',
       '.dspIconButton{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:pointer;transition:color 120ms ease,background 120ms ease;}',
       '.dspIconButton:focus-visible{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));color:var(--dsw-alias-label-primary);outline:2px solid var(--dsw-alias-brand-primary,rgba(127,127,127,0.6));outline-offset:1px;}',
@@ -1376,7 +1673,7 @@ window.__ModuleLoader__.load({
       '@media(hover:hover){.dspLinkButton:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,0.12));}}',
       '.dspLinkButton:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,rgba(127,127,127,0.6));outline-offset:1px;}',
 
-      '.dspBody{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-gutter:stable;padding:4px 6px 8px;}',
+      '.dspBody{flex:1 1 auto;min-height:0;overflow:auto;padding:4px 6px 8px;}',
       '.dspNotice{padding:8px 10px 8px 12px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));font-size:11px;line-height:16px;}',
       '.dspError{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:16px;}',
       '.dspRetry{display:inline-flex;align-items:center;gap:3px;flex:none;padding:3px 5px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:inherit;font-size:11px;cursor:pointer;}',
@@ -1487,8 +1784,505 @@ window.__ModuleLoader__.load({
     ].join('\n');
 
     /* ------------------------------------------------------------------ */
+    /* 会话标题栏入口                                                      */
+    /* ------------------------------------------------------------------ */
+
+    /** 与宿主 Session island 同口径：只计 running / attention，保留注册顺序。 */
+    function readActivityParts(sessionId) {
+      const hub = getPluginService('sessionPanelActivities');
+      if (!hub || !hub.registeredActivities || !hub.items) return [];
+      try {
+        const registered = hub.registeredActivities.getSnapshot();
+        const bySession = hub.items.getSnapshot().get(sessionId);
+        const parts = [];
+        registered.forEach(function (activity) {
+          if (activity.showOnIsland === false) return;
+          const items = bySession && bySession.get(activity.id);
+          const ongoing = Array.isArray(items) ? items.filter(function (item) {
+            return item && (item.status === 'running' || item.status === 'attention');
+          }).length : 0;
+          if (ongoing === 0) return;
+          parts.push({
+            id: activity.id,
+            title: activity.title(),
+            count: activity.uncounted === true ? undefined : ongoing,
+          });
+        });
+        return parts;
+      } catch (e) { return []; }
+    }
+
+    function HeaderWorkbenchAction(props) {
+      const t = React.useMemo(function () { return makeT(props.t); }, [props.t]);
+      const snapshotState = React.useState(function () { return { visible: false, parts: [] }; });
+      const snapshot = snapshotState[0];
+      const setSnapshot = snapshotState[1];
+
+      React.useEffect(function () {
+        let alive = true;
+        let signature = '';
+        const sb = getPluginService('sidebarRight');
+        const hub = getPluginService('sessionPanelActivities');
+        const offs = [];
+        let release = function () {};
+        let disposeClock = function () {};
+        const update = function () {
+          if (!alive) return;
+          const parts = readActivityParts(props.sessionId);
+          const visible = isWorkbenchVisible(sb, props.sessionId);
+          const nextSignature = visible + '|' + parts.map(function (part) {
+            return part.id + ':' + part.title + ':' + String(part.count);
+          }).join('|');
+          if (nextSignature === signature) return;
+          signature = nextSignature;
+          setSnapshot({ visible: visible, parts: parts });
+        };
+        if (hub && hub.items && typeof hub.items.subscribe === 'function') offs.push(hub.items.subscribe(update));
+        if (hub && hub.registeredActivities && typeof hub.registeredActivities.subscribe === 'function') {
+          offs.push(hub.registeredActivities.subscribe(update));
+        }
+        if (hub && typeof hub.hold === 'function') release = hub.hold(props.sessionId);
+        if (sb && sb.openTabs && typeof sb.openTabs.subscribe === 'function') offs.push(sb.openTabs.subscribe(update));
+        if (sb && sb.mounted && typeof sb.mounted.subscribe === 'function') offs.push(sb.mounted.subscribe(update));
+        // isExpanded()/active() 没有可订阅接口；轻量补齐原生收起等外部状态变化。
+        const clock = getPluginService('timer');
+        if (clock && typeof clock.interval === 'function') disposeClock = clock.interval(update, 400);
+        else if (typeof setInterval === 'function') {
+          const id = setInterval(update, 400);
+          disposeClock = function () { clearInterval(id); };
+        }
+        update();
+        return function () {
+          alive = false;
+          offs.forEach(function (off) { try { off(); } catch (e) {} });
+          try { release(); } catch (e) {}
+          try { disposeClock(); } catch (e) {}
+        };
+      }, [props.sessionId]);
+
+      const showIsland = !snapshot.visible && snapshot.parts.length > 0;
+      const summary = snapshot.parts.map(function (part) {
+        return part.count === undefined ? part.title : part.title + ' ' + part.count;
+      }).join(' · ');
+      const baseLabel = t('header.open');
+      const label = showIsland ? baseLabel + '，' + summary : baseLabel;
+      return h('span', { className: 'dawHeaderActionWrap', 'data-active': showIsland ? 'true' : 'false' },
+        h('button', {
+          type: 'button',
+          className: 'dawHeaderAction',
+          title: showIsland ? t('header.hint') + '，' + summary : t('header.hint'),
+          'aria-label': label,
+          'aria-expanded': snapshot.visible,
+          'data-active': showIsland ? 'true' : 'false',
+          onClick: function () { togglePanelForCurrentSession(props.sessionId); },
+        }, showIsland
+          ? h('span', { className: 'dawHeaderIsland', 'aria-hidden': true }, snapshot.parts.map(function (part) {
+            return h('span', { key: part.id, className: 'dawHeaderPart' },
+              part.id === 'subagents' ? null : h('span', { className: 'dawHeaderPartBadge' }, Array.from(part.title)[0] || '·'),
+              snapshot.parts.length === 1
+                ? h('span', { className: 'dawHeaderIslandTitle' }, part.title)
+                : null,
+              part.count !== undefined
+                ? h('span', { key: part.count, className: 'dawHeaderCount' }, part.count)
+                : null,
+            );
+          }))
+          : h('span', { className: 'dawHeaderDefault', 'aria-hidden': true },
+            h(PanelIcon, { size: 15 }),
+            h('span', { className: 'dawHeaderText' }, t('header.short')),
+          )),
+      );
+    }
+
+    /* ------------------------------------------------------------------ */
     /* 右侧栏标签页本体                                                    */
     /* ------------------------------------------------------------------ */
+
+    const EMPTY_JOBS_SNAPSHOT = { rows: {}, observed: {} };
+    const JOB_HISTORY_KEY = 'dsh-agent-workbench.job-history.v1';
+
+    function readJobHistory(sessionId) {
+      if (sessionId === undefined) return [];
+      try {
+        const all = JSON.parse(localStorage.getItem(JOB_HISTORY_KEY) || '{}');
+        const rows = all[sessionId];
+        return Array.isArray(rows) ? rows.filter(function (row) { return row && typeof row.id === 'string'; }) : [];
+      } catch (e) { return []; }
+    }
+
+    function recordJobHistory(sessionId, rows) {
+      if (sessionId === undefined) return;
+      try {
+        const all = JSON.parse(localStorage.getItem(JOB_HISTORY_KEY) || '{}');
+        const next = new Map(readJobHistory(sessionId).map(function (row) { return [row.id, row]; }));
+        let changed = false;
+        rows.forEach(function (row) {
+          if (jobIsLive(row)) {
+            if (next.delete(row.id)) changed = true;
+            return;
+          }
+          if (row.status !== 'completed' && row.status !== 'killed' && row.status !== 'failed') return;
+          const serialized = {
+            id: row.id, kind: row.kind, label: row.label, owner: row.owner,
+            status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt,
+            exitCode: row.exitCode, detail: row.detail, progress: row.progress,
+            output: row.output ? { total: row.output.total, earliest: row.output.earliest } : { total: 0, earliest: 0 },
+          };
+          if (JSON.stringify(next.get(row.id)) !== JSON.stringify(serialized)) {
+            next.set(row.id, serialized);
+            changed = true;
+          }
+        });
+        const sorted = Array.from(next.values()).sort(function (a, b) { return (b.startedAt || 0) - (a.startedAt || 0); });
+        if (sorted.length > 50) { sorted.length = 50; changed = true; }
+        if (!changed) return;
+        if (sorted.length > 0) all[sessionId] = sorted;
+        else delete all[sessionId];
+        localStorage.setItem(JOB_HISTORY_KEY, JSON.stringify(all));
+      } catch (e) { /* 历史缓存不可用时继续使用当前列表 */ }
+    }
+
+    function useJobsSnapshot(sessionId) {
+      const jobs = getPluginService('jobs');
+      const subscribe = React.useCallback(function (listener) {
+        return jobs ? jobs.state.subscribe(listener) : function () {};
+      }, [jobs]);
+      const getSnapshot = React.useCallback(function () {
+        return jobs ? jobs.state.getSnapshot() : EMPTY_JOBS_SNAPSHOT;
+      }, [jobs]);
+      const snapshot = React.useSyncExternalStore(subscribe, getSnapshot);
+      React.useEffect(function () {
+        if (!jobs || sessionId === undefined) return undefined;
+        return jobs.watchRows(sessionId);
+      }, [jobs, sessionId]);
+      React.useEffect(function () {
+        recordJobHistory(sessionId, snapshot.rows[sessionId] || []);
+      }, [snapshot, sessionId]);
+      return { jobs: jobs, snapshot: snapshot };
+    }
+
+    function formatBytes(value) {
+      const bytes = Math.max(0, Number(value) || 0);
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function jobIsLive(job) {
+      return job.status === 'running' || job.status === 'stopping';
+    }
+
+    function jobIsObservable(job) {
+      if (job.historical) return false;
+      return jobIsLive(job) || (job.output && job.output.total > 0);
+    }
+
+    function jobStatusText(job, t) {
+      let base;
+      if (job.status === 'running') base = t('jobs.statusRunning');
+      else if (job.status === 'stopping') base = t('jobs.statusStopping');
+      else if (job.status === 'completed') base = t('jobs.statusCompleted');
+      else if (job.status === 'killed') base = t('jobs.statusKilled');
+      else if (job.status === 'failed') base = t('jobs.statusFailed');
+      else base = t('state.idle');
+      if (job.progress) return base + ' · ' + job.progress;
+      if (job.detail) return base + ' · ' + job.detail;
+      if (job.status === 'completed' && job.exitCode !== undefined && job.exitCode !== 0) return base + ' · ' + job.exitCode;
+      return base;
+    }
+
+    function killJob(jobs, sessionId, id, reportError) {
+      return Promise.resolve()
+        .then(function () { return jobs.kill(sessionId, id); })
+        .then(function (result) {
+          if (!result || result.ok === false) {
+            const message = result && result.error && result.error.message ? result.error.message : 'kill refused';
+            return { ok: false, message: message };
+          }
+          return { ok: true, outcome: result.value && result.value.outcome };
+        })
+        .catch(function (error) {
+          const message = error && error.message ? error.message : 'kill failed';
+          return { ok: false, message: message };
+        });
+    }
+
+    function JobOutput(props) {
+      const jobs = props.jobs;
+      const sessionId = props.sessionId;
+      const id = props.job.id;
+      const view = props.observed[id];
+      const outputRef = React.useRef(null);
+      const copiedState = React.useState(false);
+      const copied = copiedState[0];
+      const setCopied = copiedState[1];
+      React.useEffect(function () {
+        if (!jobs) return undefined;
+        return jobs.observe(sessionId, id);
+      }, [jobs, sessionId, id]);
+      React.useEffect(function () {
+        const element = outputRef.current;
+        if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 48) element.scrollTop = element.scrollHeight;
+      }, [view && view.text]);
+      const copy = function () {
+        if (!view || typeof navigator === 'undefined' || !navigator.clipboard) return;
+        void navigator.clipboard.writeText(view.text).then(function () {
+          setCopied(true);
+          setTimeout(function () { setCopied(false); }, 900);
+        }).catch(function () { props.reportError(props.t('jobs.copyFailed')); });
+      };
+      return h('div', { className: 'dawJobOutput', id: 'daw-job-output-' + id },
+        view && view.gapBefore ? h('div', { className: 'dawJobNotice' }, props.t('jobs.gap')) : null,
+        view && view.error ? h('div', { className: 'dawJobError', role: 'alert' }, props.t('jobs.error') + ': ' + view.error) : null,
+        h('div', { className: 'dawJobOutputTools' },
+          h('span', null, props.t('jobs.output')),
+          h('button', { type: 'button', className: 'dspLinkButton', onClick: copy }, copied ? props.t('jobs.copied') : props.t('jobs.copy')),
+        ),
+        h('pre', { ref: outputRef, className: 'dawJobPre' }, view && view.text ? view.text : props.t('jobs.noOutput')),
+      );
+    }
+
+    function JobRow(props) {
+      const job = props.job;
+      const t = props.t;
+      const expanded = props.expanded;
+      const stoppingState = React.useState(false);
+      const stopping = stoppingState[0];
+      const setStopping = stoppingState[1];
+      const timerRef = React.useRef(null);
+      React.useEffect(function () {
+        return function () { if (timerRef.current) clearTimeout(timerRef.current); };
+      }, []);
+      const canStop = props.canStop && job.status === 'running';
+      const stop = function (event) {
+        event.stopPropagation();
+        if (!canStop || stopping) return;
+        setStopping(true);
+        void killJob(props.jobs, props.sessionId, job.id, props.reportError).then(function (result) {
+          setStopping(false);
+          if (!result.ok) props.reportError(t('jobs.stopFailed') + ': ' + result.message);
+        });
+        timerRef.current = setTimeout(function () { setStopping(false); }, 5000);
+      };
+      const status = jobStatusText(job, t);
+      const elapsedMs = (job.finishedAt || props.now) - job.startedAt;
+      const elapsed = Math.max(0, elapsedMs);
+      const started = formatRelative(job.startedAt, props.now, t);
+      return h('div', { className: 'dawJobRow', 'data-status': job.status, 'data-historical': job.historical ? 'true' : undefined },
+        h('div', { className: 'dawJobRowHead' },
+          h('button', {
+            type: 'button', className: 'dawJobMain',
+            'aria-expanded': expanded,
+            'aria-controls': expanded ? 'daw-job-output-' + job.id : undefined,
+            'aria-label': job.label,
+            title: job.label + (job.historical ? ' · ' + t('jobs.historyOutputGone') : ''),
+            onClick: function () { if (jobIsObservable(job)) props.onToggle(job.id); },
+          },
+            h('span', { className: 'dawJobLineMain' },
+              h('span', { className: 'dawJobStatusGlyph', 'aria-hidden': true },
+                h(StatusGlyph, { state: job.status === 'running' || job.status === 'stopping' ? 'running' : job.status === 'completed' ? 'completed' : job.status === 'failed' ? 'failed' : 'idle' }),
+              ),
+              h('span', { className: 'dawJobLabel' }, job.label),
+            ),
+            h('span', { className: 'dawJobLineMeta' },
+              h('span', { className: 'dawJobStatus' }, status),
+              h('span', { className: 'dawJobStarted', title: formatCreated(job.startedAt) }, started),
+              h('span', { className: 'dawJobBytes' }, job.output ? formatBytes(job.output.total) : '0 B'),
+            ),
+            h('span', { className: 'dawJobTime' }, formatDuration(elapsed, t)),
+          ),
+          canStop ? h('button', { type: 'button', className: 'dawJobStop', title: t('action.stop'), 'aria-label': t('action.stop'), disabled: stopping, onClick: stop }, h(StopIcon, { size: 10 })) : null,
+        ),
+        expanded ? h(JobOutput, { job: job, jobs: props.jobs, sessionId: props.sessionId, observed: props.observed, t: t, reportError: props.reportError }) : null,
+      );
+    }
+
+    function JobsPanel(props) {
+      const rootId = props.rootId;
+      const t = props.t;
+      const jobsState = useJobsSnapshot(rootId);
+      const jobs = jobsState.jobs;
+      const snapshot = jobsState.snapshot;
+      const expandedState = React.useState(undefined);
+      const expandedId = expandedState[0];
+      const setExpandedId = expandedState[1];
+      const rows = (snapshot.rows[rootId] || []).slice().sort(function (a, b) {
+        const liveA = jobIsLive(a) ? 0 : 1;
+        const liveB = jobIsLive(b) ? 0 : 1;
+        if (liveA !== liveB) return liveA - liveB;
+        return (b.startedAt || 0) - (a.startedAt || 0);
+      });
+      const historyState = React.useState(false);
+      const historyOpen = historyState[0];
+      const setHistoryOpen = historyState[1];
+      const historicalRows = readJobHistory(rootId).filter(function (row) {
+        return !rows.some(function (current) { return current.id === row.id; });
+      }).map(function (row) { return Object.assign({}, row, { historical: true }); });
+      const liveRows = rows.filter(jobIsLive);
+      const settledRows = rows.filter(function (job) { return !jobIsLive(job); }).concat(historicalRows).sort(function (a, b) {
+        return (b.startedAt || 0) - (a.startedAt || 0);
+      });
+      const visibleSettled = historyOpen ? settledRows : [];
+      const running = liveRows.length;
+      const canKill = props.useSessionAccess ? props.useSessionAccess(rootId, 'job/kill') : false;
+      const toggle = function (id) { setExpandedId(function (current) { return current === id ? undefined : id; }); };
+      const renderJobRow = function (job) {
+        return h(JobRow, {
+          key: job.id, job: job, jobs: jobs, sessionId: rootId, now: props.now,
+          expanded: expandedId === job.id && jobIsObservable(job), onToggle: toggle, observed: snapshot.observed,
+          canStop: canKill, reportError: props.reportError, t: t,
+        });
+      };
+      React.useEffect(function () {
+        if (props.onJobsStateChange) props.onJobsStateChange({ empty: rows.length === 0 && historicalRows.length === 0, unavailable: !jobs });
+      }, [rows.length, historicalRows.length, jobs, props.onJobsStateChange]);
+      return h('section', { className: 'dawJobsPanel', 'aria-labelledby': 'daw-jobs-title' },
+        h('div', { className: 'dawJobsHeader' },
+          h('span', { className: 'dawJobsLead', 'aria-hidden': true }, h(PanelIcon, { size: 14 })),
+          h('span', { id: 'daw-jobs-title', className: 'dawJobsTitle' }, !jobs ? t('jobs.unavailable') : t('jobs.title')),
+          running > 0 ? h(SpinArc, { size: 12 }) : null,
+          h('span', { className: 'dawJobsCount', 'aria-live': 'polite' }, running + ' / ' + (rows.length + historicalRows.length)),
+        ),
+        !jobs && historicalRows.length === 0 ? null
+          : rows.length === 0 && historicalRows.length === 0 ? null
+          : h('div', { className: 'dawJobsList' },
+            liveRows.map(renderJobRow),
+            settledRows.length > 0 ? h('div', { className: 'dawJobsHistory' },
+              h('div', { className: 'dawJobsHistoryTitle' },
+                h('span', null, t('jobs.history', { count: settledRows.length })),
+                settledRows.length > 0 ? h('button', {
+                  type: 'button', className: 'dspLinkButton dawJobsHistoryToggle',
+                  'aria-expanded': historyOpen,
+                  onClick: function () { const next = !historyOpen; if (!next && expandedId && settledRows.some(function (job) { return job.id === expandedId; })) setExpandedId(undefined); setHistoryOpen(next); },
+                }, historyOpen ? t('jobs.hideHistory') : t('jobs.showHistory')) : null,
+              ),
+              visibleSettled.map(renderJobRow),
+            ) : null,
+          ),
+      );
+    }
+
+    const SPLIT_KEY = 'dsh-agent-workbench.split.v1';
+
+    function readSplitRatio() {
+      try {
+        const value = Number(localStorage.getItem(SPLIT_KEY));
+        return value >= 0.15 && value <= 0.6 ? value : 0.4;
+      } catch (e) { return 0.4; }
+    }
+
+    function SplitLayout(props) {
+      const t = props.t;
+      const ratioState = React.useState(readSplitRatio);
+      const ratio = ratioState[0];
+      const setRatio = ratioState[1];
+      const rootRef = React.useRef(null);
+      const dragRef = React.useRef(null);
+      const compactState = React.useState(false);
+      const compact = compactState[0];
+      const setCompact = compactState[1];
+      const jobsEmptyState = React.useState(true);
+      const jobsEmpty = jobsEmptyState[0];
+      const setJobsEmpty = jobsEmptyState[1];
+      React.useEffect(function () {
+        if (!dragRef.current) {
+          try { localStorage.setItem(SPLIT_KEY, String(ratio)); } catch (e) {}
+        }
+      }, [ratio]);
+      React.useEffect(function () {
+        const element = rootRef.current;
+        if (!element || typeof ResizeObserver !== 'function') return undefined;
+        const update = function () { setCompact(element.clientHeight < 248); };
+        const observer = new ResizeObserver(update);
+        observer.observe(element);
+        update();
+        return function () { observer.disconnect(); };
+      }, []);
+      const changeRatio = function (value) {
+        setRatio(Math.max(0.15, Math.min(0.6, value)));
+      };
+      const onPointerDown = function (event) {
+        if (compact || jobsEmpty) return;
+        const rect = rootRef.current.getBoundingClientRect();
+        dragRef.current = { id: event.pointerId, y: event.clientY, startRatio: ratio, ratio: ratio, height: rect.height };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.currentTarget.focus();
+        event.preventDefault();
+      };
+      const onPointerMove = function (event) {
+        const drag = dragRef.current;
+        if (!drag || event.pointerId !== drag.id) return;
+        const next = Math.max(0.15, Math.min(0.6, drag.startRatio + (event.clientY - drag.y) / drag.height));
+        drag.ratio = next;
+        changeRatio(next);
+      };
+      const onPointerEnd = function (event) {
+        const drag = dragRef.current;
+        if (!drag || event.pointerId !== drag.id) return;
+        dragRef.current = null;
+        try { localStorage.setItem(SPLIT_KEY, String(drag.ratio)); } catch (e) {}
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      };
+      const onKeyDown = function (event) {
+        const step = event.shiftKey ? 0.08 : 0.02;
+        if (event.key === 'ArrowUp') { event.preventDefault(); changeRatio(ratio - step); }
+        else if (event.key === 'ArrowDown') { event.preventDefault(); changeRatio(ratio + step); }
+        else if (event.key === 'Home') { event.preventDefault(); changeRatio(0.15); }
+        else if (event.key === 'End') { event.preventDefault(); changeRatio(0.6); }
+        else if (event.key === 'Enter') { event.preventDefault(); changeRatio(0.4); }
+        else if (event.key === 'Escape') { event.preventDefault(); changeRatio(0.4); }
+      };
+      return h('div', { className: 'dawSplit', ref: rootRef, 'data-compact': compact ? 'true' : 'false' },
+        h('section', { id: 'daw-jobs-top', className: 'dawSplitTop', 'data-empty': jobsEmpty ? 'true' : 'false', style: { height: jobsEmpty ? '36px' : (ratio * 100) + '%' } },
+          h(JobsPanel, { rootId: props.rootId, now: props.now, useSessionAccess: props.useSessionAccess, reportError: props.reportError, t: t, onJobsStateChange: function (info) { setJobsEmpty(info.empty); } }),
+        ),
+        h('div', {
+          className: 'dawSplitDivider', role: 'separator', tabIndex: 0, hidden: jobsEmpty,
+          'aria-orientation': 'horizontal', 'aria-valuemin': 15, 'aria-valuemax': 60,
+          'aria-valuenow': Math.round(ratio * 100), 'aria-label': t('split.adjust'),
+          'aria-controls': 'daw-jobs-top daw-subagent-bottom',
+          onPointerDown: onPointerDown, onPointerMove: onPointerMove,
+          onPointerUp: onPointerEnd, onPointerCancel: onPointerEnd, onLostPointerCapture: onPointerEnd, onKeyDown: onKeyDown,
+        }, h('span', { 'aria-hidden': true })),
+        h('section', { id: 'daw-subagent-bottom', className: 'dawSplitBottom' },
+          h('div', { className: 'dspHead' },
+            h('span', { key: 'lead', className: 'dspLead', 'aria-hidden': true }, h(PanelIcon, { size: 14 })),
+            h('span', { key: 'title', className: 'dspTitle' }, t('panel.title')),
+            props.runningCount > 0 ? h(SpinArc, { key: 'spin', size: 12 }) : null,
+            props.progress !== '' ? h('span', { key: 'progress', className: 'dspProgress', title: props.progress }, props.progress) : null,
+            h('span', { key: 'spring', className: 'dspSpring' }),
+            props.floatCompare ? h('button', {
+              key: 'float', type: 'button', className: 'dspIconButton',
+              disabled: !props.hasSubagentChats,
+              title: t('action.floatCompare'), 'aria-label': t('action.floatCompare'),
+              onClick: props.floatCompare,
+            }, h(ArrowUpRightIcon, { size: 13 })) : null,
+            props.hasFinished
+              ? h('button', {
+                key: 'clear', type: 'button', className: 'dspIconButton',
+                title: t('action.clearFinished'), 'aria-label': t('action.clearFinished'),
+                onClick: props.dismissFinished,
+              }, h(TrashIcon, { size: 13 }))
+              : null,
+            h('button', {
+              key: 'refresh', type: 'button', className: 'dspIconButton',
+              'data-busy': props.busy ? 'true' : 'false',
+              disabled: props.busy,
+              title: t('panel.refresh'), 'aria-label': t('panel.refresh'),
+              onClick: props.doRefresh,
+            }, h(RefreshIcon, { size: 13 })),
+          ),
+          h(GraphView, {
+            parentId: props.rootId, level: 1, listState: props.listState, statuses: props.statuses,
+            now: props.now, currentSessionId: props.rootId, collapsed: props.collapsed,
+            toggleBranch: props.toggleBranch, hidden: props.hidden, dismiss: props.dismiss,
+            reportError: props.reportError, t: t, limit: props.limit, onLoadMore: props.onLoadMore,
+          }),
+        ),
+      );
+    }
 
     function PanelTabBody(props) {
       const tabInfo = props.useTabInfo();
@@ -1499,7 +2293,7 @@ window.__ModuleLoader__.load({
       const rootId = (resource && resource.value && resource.value.sessionId)
         || parsePanelAddress(address)
         || props.sessionId;
-      const t = makeT(props.t);
+      const t = React.useMemo(function () { return makeT(props.t); }, [props.t]);
       const listState = props.useSessions(function (v) { return v; });
       const statuses = props.useSessionStatus(function (v) { return v; });
 
@@ -1507,15 +2301,15 @@ window.__ModuleLoader__.load({
       const collapsedState = React.useState(function () { return new Set(); });
       const collapsed = collapsedState[0];
       const setCollapsed = collapsedState[1];
-      const detailState = React.useState(undefined);
-      const detailId = detailState[0];
-      const setDetailId = detailState[1];
       const busyState = React.useState(false);
       const busy = busyState[0];
       const setBusy = busyState[1];
       const nowState = React.useState(Date.now());
       const now = nowState[0];
       const setNow = nowState[1];
+      const limitState = React.useState(200);
+      const limit = limitState[0];
+      const setLimit = limitState[1];
       // 清除集合的版本号：变更后强制重渲染。
       // 清除集合存在组件外的 localStorage 里，改它不会触发渲染，所以用一个
       const hiddenTick = React.useState(0);
@@ -1524,59 +2318,50 @@ window.__ModuleLoader__.load({
       const actionErrorState = React.useState(undefined);
       const actionError = actionErrorState[0];
       const setActionError = actionErrorState[1];
-      const reportError = function (message) {
+      const reportError = React.useCallback(function (message) {
         setActionError(typeof message === 'string' && message !== '' ? message : 'error');
-      };
+      }, []);
 
       const hidden = rootId === undefined ? new Set() : hiddenOf(rootId);
 
       // 面板绑定到具体对话：换会话即是另一棵树，折叠与详情状态一并复位，
       // 免得把上一个对话里的子级 id 带过来。
       React.useEffect(function () {
-        setCollapsed(new Set());
-        setDetailId(undefined);
+        setCollapsed(function (current) { return current.size > 0 ? new Set() : current; });
       }, [rootId]);
 
-      const toggleBranch = function (id) {
+      const toggleBranch = React.useCallback(function (id) {
         setCollapsed(function (current) {
           const next = new Set(current);
           if (next.has(id)) next.delete(id);
           else next.add(id);
           return next;
         });
-      };
-      const closeTab = function () {
-        try { if (tab && tab.actions) tab.actions.close(); }
-        catch (e) { console.error('[subagent-panel] close tab failed:', e); }
-      };
+      }, []);
       const doRefresh = function () {
         setBusy(true);
-        const tasks = [prepareLevel(rootId)];
-        collectLevelIds(listState, statuses, rootId).forEach(function (id) {
-          if (id !== rootId) tasks.push(refreshOne(id));
-        });
+        const ids = collectLevelIds(listState, statuses, rootId, collapsed, hidden, limit).filter(function (id) { return id !== rootId; });
         // 必须保证 busy 一定复位：任何一步 reject 都会让刷新按钮永久禁用。
-        void Promise.all(tasks)
-          .catch(function (error) { console.error('[subagent-panel] refresh failed:', error); })
+        void Promise.all([prepareLevel(rootId, true), refreshMany(ids, true)])
+          .catch(function (error) { console.error('[agent-workbench] refresh failed:', error); })
           .then(function () { setBusy(false); });
       };
 
-      const dismiss = function (childId) {
+      const dismiss = React.useCallback(function (childId) {
         if (rootId === undefined) return;
         const next = new Set(hiddenOf(rootId));
         next.add(childId);
         persistHidden(rootId, next);
-        if (detailId === childId) setDetailId(undefined);
         bumpHidden();
         // 被清除的卡片让位给它的子级：先把这个分支的目录拉起来，
         // 否则上提时读不到子级、子树会整块消失。
         void prepareLevel(childId);
-      };
+      }, [rootId]);
       /** 批量清除：覆盖所有已加载层级里"非运行中"的行（默认全展开，所以是整棵树）。 */
-      const dismissFinished = function () {
+      const dismissFinished = React.useCallback(function () {
         if (rootId === undefined) return;
         const next = new Set(hiddenOf(rootId));
-        collectLevelIds(listState, statuses, rootId).forEach(function (levelId) {
+        collectLevelIds(listState, statuses, rootId, collapsed, hidden, limit).forEach(function (levelId) {
           deriveCatalog(listState, statuses, levelId).entries.forEach(function (entry) {
             if (next.has(entry.id)) return;
             if (entryState(entry, listState, statuses) !== 'running') next.add(entry.id);
@@ -1584,31 +2369,19 @@ window.__ModuleLoader__.load({
         });
         persistHidden(rootId, next);
         bumpHidden();
-      };
-      /** 只清某个状态的卡片；运行中的永远不动。 */
-      const dismissByState = function (wanted) {
-        if (rootId === undefined) return;
-        const next = new Set(hiddenOf(rootId));
-        collectLevelIds(listState, statuses, rootId).forEach(function (levelId) {
-          deriveCatalog(listState, statuses, levelId).entries.forEach(function (entry) {
-            if (next.has(entry.id)) return;
-            const state = entryState(entry, listState, statuses);
-            if (state === wanted) next.add(entry.id);
-          });
-        });
-        persistHidden(rootId, next);
-        if (detailId !== undefined && next.has(detailId)) setDetailId(undefined);
-        bumpHidden();
-      };
-      /** 只清「正常完成」的子代理。 */
-      const dismissCompleted = function () { dismissByState('completed'); };
-      /** 只清「未正常结束」的子代理，运行中与正常完成的都不动。 */
-      const dismissFailed = function () { dismissByState('failed'); };
-      const restoreAll = function () {
+      }, [rootId, listState, statuses, limit, collapsed]);
+      const floatCompare = React.useCallback(function () {
+        floatSubagentChats(rootId);
+      }, [rootId]);
+      const openTabs = useSidebarOpenTabs();
+      const hasSubagentChats = openTabs.some(function (entry) {
+        return entry && entry.sessionId === rootId && entry.kind === 'subagentchat' && entry.contentId;
+      });
+      const restoreAll = React.useCallback(function () {
         if (rootId === undefined) return;
         persistHidden(rootId, new Set());
         bumpHidden();
-      };
+      }, [rootId]);
 
       // bindCommands 只在 tab 变化时重绑，所以这里用 ref 取最新一次渲染的函数，
       // 避免闭包里抓到旧的折叠集合 / rootId。
@@ -1624,14 +2397,16 @@ window.__ModuleLoader__.load({
         });
       }, [tab]);
 
-      // 一次全树扫描同时回答三件事（运行中 / 刚完成 / 失败），不再各走一遍。
+      // 一次全树扫描同时回答运行中、刚完成、已结束，不再各走一遍。
       const scan = rootId === undefined
-        ? { running: false, flashing: false, failed: false }
-        : scanTree(listState, statuses, rootId, collapsed, hidden, now);
+        ? { running: false, flashing: false, finished: false }
+        : scanTree(listState, statuses, rootId, collapsed, hidden, now, limit);
       const running = scan.running;
       // 刚完成的卡片要在 30 秒内停掉闪动，所以即使没有运行中的子代理，
       // 只要还有新鲜完成的卡片，时钟也得继续走一小会儿。
-      const ticking = running || scan.flashing;
+      const jobsSnapshot = useJobsSnapshot(rootId);
+      const jobsRunning = (jobsSnapshot.snapshot.rows[rootId] || []).some(jobIsLive);
+      const ticking = running || scan.flashing || jobsRunning;
       React.useEffect(function () {
         if (!ticking) return undefined;
         const clock = getPluginService('timer');
@@ -1648,33 +2423,18 @@ window.__ModuleLoader__.load({
       React.useEffect(function () {
         if (rootId === undefined) return undefined;
         void prepareLevel(rootId);
+        setLimit(200);
         return undefined;
       }, [rootId]);
-
-      const onBodyKeyDown = function (event) {
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' &&
-            event.key !== 'Home' && event.key !== 'End') return;
-        // 只有当焦点确实在某一行上时才接管方向键；否则会抢走对话预览等
-        // 可滚动区域的键盘滚动（预览是 body 的后代，事件会冒泡到这里）。
-        const active = document.activeElement;
-        if (!active || active.getAttribute === undefined || active.getAttribute('data-dsp-row') === null) return;
-        const root = event.currentTarget;
-        if (!root || typeof root.querySelectorAll !== 'function') return;
-        const rows = Array.prototype.slice.call(root.querySelectorAll('[data-dsp-row]:not([aria-disabled="true"])'));
-        if (rows.length === 0) return;
-        const index = rows.indexOf(active);
-        event.preventDefault();
-        if (event.key === 'Home') { rows[0].focus(); return; }
-        if (event.key === 'End') { rows[rows.length - 1].focus(); return; }
-        if (event.key === 'ArrowDown') { rows[Math.min(rows.length - 1, index + 1)].focus(); return; }
-        rows[Math.max(0, index - 1)].focus();
-      };
 
       if (rootId === undefined) {
         return h('div', { className: 'dspRoot' },
           h('div', { className: 'dspNotice', role: 'status' }, t('panel.loading')));
       }
 
+      const onLoadMore = React.useCallback(function () {
+        setLimit(function (current) { return current + 200; });
+      }, []);
       const catalog = deriveCatalog(listState, statuses, rootId);
       const visible = catalog.entries.filter(function (e) { return !hidden.has(e.id); });
       const progress = progressLabel(visible, listState, statuses, t);
@@ -1682,56 +2442,9 @@ window.__ModuleLoader__.load({
       visible.forEach(function (e) {
         if (entryState(e, listState, statuses) === 'running') runningCount++;
       });
-      const hasFinished = visible.some(function (e) {
-        return entryState(e, listState, statuses) !== 'running';
-      });
-      const hasFailed = scan.failed;
-      const hasCompleted = scan.completed;
-      // 垃圾桶只在「还有既非完成也非失败的已结束卡片」时才出现，否则两个文字按钮已经覆盖。
-      const hasOtherFinished = scan.other || (!hasCompleted && !hasFailed && hasFinished);
+      const hasFinished = scan.finished;
 
-      return h('div', { className: 'dspRoot', 'data-subagent-inspector': '' },
-        h('div', { className: 'dspHead' },
-          h('span', { key: 'lead', className: 'dspLead', 'aria-hidden': true }, h(PanelIcon, { size: 14 })),
-          h('span', { key: 'title', className: 'dspTitle' }, t('panel.title')),
-          runningCount > 0 ? h(SpinArc, { key: 'spin', size: 12 }) : null,
-          progress !== '' ? h('span', { key: 'progress', className: 'dspProgress', title: progress }, progress) : null,
-          h('span', { key: 'spring', className: 'dspSpring' }),
-          // 一键清完成 / 清失败：都是文字按钮，比并排两个图标更好认。
-          hasCompleted
-            ? h('button', {
-              key: 'clearCompleted', type: 'button', className: 'dspLinkButton',
-              title: t('action.clearCompletedHint'), 'aria-label': t('action.clearCompletedHint'),
-              onClick: function () { dismissCompleted(); },
-            }, t('action.clearCompleted'))
-            : null,
-          hasFailed
-            ? h('button', {
-              key: 'clearFailed', type: 'button', className: 'dspLinkButton',
-              title: t('action.clearFailedHint'), 'aria-label': t('action.clearFailedHint'),
-              onClick: function () { dismissFailed(); },
-            }, t('action.clearFailed'))
-            : null,
-          hasOtherFinished
-            ? h('button', {
-              key: 'clear', type: 'button', className: 'dspIconButton',
-              title: t('action.clearFinished'), 'aria-label': t('action.clearFinished'),
-              onClick: function () { dismissFinished(); },
-            }, h(TrashIcon, { size: 13 }))
-            : null,
-          h('button', {
-            key: 'refresh', type: 'button', className: 'dspIconButton',
-            'data-busy': busy ? 'true' : 'false',
-            disabled: busy,
-            title: t('panel.refresh'), 'aria-label': t('panel.refresh'),
-            onClick: doRefresh,
-          }, h(RefreshIcon, { size: 13 })),
-          h('button', {
-            key: 'close', type: 'button', className: 'dspIconButton',
-            title: t('panel.close'), 'aria-label': t('panel.close'),
-            onClick: closeTab,
-          }, h(CloseIcon, { size: 12 })),
-        ),
+      return h(ErrorBoundary, null, h('div', { className: 'dspRoot', 'data-subagent-inspector': '' },
         hidden.size > 0
           ? h('div', { key: 'hidden', className: 'dspHiddenBar' },
             h('span', { key: 'text', className: 'dspHiddenText', title: t('hidden.note') },
@@ -1751,429 +2464,832 @@ window.__ModuleLoader__.load({
             }, t('action.dismiss')),
           )
           : null,
-        h('div', { className: 'dspBody', onKeyDown: onBodyKeyDown },
-          h(PanelRows, {
-            parentId: rootId, level: 1, listState: listState, statuses: statuses,
-            now: now, currentSessionId: rootId,
-            collapsed: collapsed, toggleBranch: toggleBranch,
-            detailId: detailId, setDetailId: setDetailId,
-            hidden: hidden, dismiss: dismiss, reportError: reportError,
-            closePanel: closeTab, t: t,
+        h('div', { className: 'dspBody' },
+          h(SplitLayout, {
+            rootId: rootId, now: now, listState: listState, statuses: statuses,
+            collapsed: collapsed, toggleBranch: toggleBranch, hidden: hidden,
+            dismiss: dismiss, reportError: reportError, t: t,
+            limit: limit, onLoadMore: onLoadMore, useSessionAccess: props.useSessionAccess,
+            runningCount: runningCount, progress: progress, hasFinished: hasFinished,
+            dismissFinished: dismissFinished, busy: busy, doRefresh: doRefresh,
+            floatCompare: floatCompare, hasSubagentChats: hasSubagentChats,
           }),
+        ),
         ),
       );
     }
 
     /* ------------------------------------------------------------------ */
-    /* 目录树                                                              */
+    /* 工作流图                                                            */
     /* ------------------------------------------------------------------ */
 
-    function PanelRows(props) {
-      const parentId = props.parentId;
-      const level = props.level;
-      const listState = props.listState;
-      const statuses = props.statuses;
-      const now = props.now;
-      const currentSessionId = props.currentSessionId;
-      const collapsed = props.collapsed;
-      const toggleBranch = props.toggleBranch;
-      const detailId = props.detailId;
-      const setDetailId = props.setDetailId;
-      const hidden = props.hidden;
-      const dismiss = props.dismiss;
-      const reportError = props.reportError;
-      const closePanel = props.closePanel;
-      const t = props.t;
-      // 嵌套层（某个卡片的下级）没有内容时不显示提示语：默认全展开时，
-      // 叶子节点本来就没有子级，不该每张卡都挂一句「尚未加载子智能体」。
-      const nested = props.nested === true;
+    function formatRelative(ts, now, t) {
+      if (typeof ts !== 'number' || !isFinite(ts)) return undefined;
+      const seconds = Math.max(0, (now - ts) / 1000);
+      if (seconds < 60) return t('time.justNow');
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return t('time.minutes', { count: minutes });
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return t('time.hours', { count: hours });
+      const days = Math.floor(hours / 24);
+      if (days < 7) return t('time.days', { count: days });
+      return formatCreated(ts);
+    }
 
-      const catalog = deriveCatalog(listState, statuses, parentId);
+    /** 构建带真实父子关系的显示树；上提节点保留真实 parentId 供导航使用。 */
+    function buildGraph(listState, statuses, rootId, collapsed, hidden, limit) {
+      const maxNodes = typeof limit === 'number' && limit > 0 ? limit : 200;
       const hiddenSet = hidden || new Set();
-      const entries = sortLevelEntries(
-        liftHiddenLevels(listState, statuses, catalog.entries, hiddenSet),
-        listState, statuses,
-      );
+      const collapsedSet = collapsed || new Set();
+      const seen = new Set([rootId]);
+      let truncated = false;
+      const nodes = [{
+        id: rootId, parentId: undefined, depth: 0, lifted: false,
+        label: '开始', mode: 'root', state: 'idle', createdAt: undefined,
+        expandable: true, inert: true, isRoot: true,
+      }];
+      const visit = function (frame) {
+        if (seen.size >= maxNodes) {
+          const catalog = deriveCatalog(listState, statuses, frame.id);
+          if (catalog.entries.some(function (entry) { return !seen.has(entry.id) && !hiddenSet.has(entry.id); })) truncated = true;
+          return;
+        }
+        if (collapsedSet.has(frame.id)) return;
+        const catalog = deriveCatalog(listState, statuses, frame.id);
+        const entries = sortLevelEntries(
+          liftHiddenLevels(listState, statuses, catalog.entries, hiddenSet),
+          listState, statuses,
+        );
+        entries.forEach(function (entry) {
+          if (seen.has(entry.id)) return;
+          if (seen.size >= maxNodes) { truncated = true; return; }
+          seen.add(entry.id);
+          const summary = listState.byId[entry.id];
+          const description = entry.label || (summary !== undefined ? summary.title : undefined);
+          const name = typeof entry.name === 'string' && entry.name !== '' ? entry.name : undefined;
+          const projection = listState.projectionsBySession[entry.id];
+          const migration = (summary !== undefined && summary.formatStatus === 'migration-required') ||
+            (projection !== undefined && projection.state === 'migration-required');
+          nodes.push({
+            id: entry.id,
+            parentId: entry.actualParentId || frame.id,
+            edgeParentId: frame.id,
+            depth: frame.depth,
+            lifted: frame.lifted || entry.lifted === true,
+            label: description || name || '#' + String(entry.id).slice(-4),
+            mode: entry.mode,
+            state: entryState(entry, listState, statuses),
+            createdAt: entry.createdAt,
+            expandable: canExpand(entry, listState),
+            collapsed: collapsedSet.has(entry.id),
+            projectionState: projection === undefined ? undefined : projection.state,
+            projectionError: projection === undefined ? undefined : projection.error,
+            inert: entry.mode === 'external' || migration,
+          });
+          if (canExpand(entry, listState) && !collapsedSet.has(entry.id)) {
+            visit({ id: entry.id, depth: frame.depth + 1, lifted: frame.lifted || entry.lifted === true });
+          }
+        });
+      };
+      visit({ id: rootId, depth: 1, lifted: false });
+      nodes.truncated = truncated;
+      return nodes;
+    }
 
-      // 默认展开意味着深层目录不一定已加载：本级一渲染就把它的目录拉起来。
-      React.useEffect(function () {
-        if (nested) void refreshOne(parentId);
-      }, [parentId]);
+    /** 按字宽单位截断：宽字符/emoji 计 1，其它计 0.5；最多 10，超出取 9 + …。 */
+    let labelSegmenter;
+    const labelMetricCache = new Map();
 
-      if (entries.length === 0) {
-        if (nested) {
-          return catalog.state === 'error'
-            ? h('div', { className: 'dspRowError', role: 'alert' }, t('catalog.failed'))
-            : null;
-        }
-        if (catalog.state === 'error') {
-          return h('div', { className: 'dspError', role: 'alert' },
-            h('span', { key: 'msg' }, t('catalog.failed')),
-            h('button', {
-              key: 'retry', type: 'button', className: 'dspRetry',
-              onClick: function () { void refreshOne(parentId); },
-            }, h(RefreshIcon, { size: 12 }), t('panel.refresh')),
-          );
-        }
-        if (catalog.state === 'loading') {
-          return h('div', { className: 'dspNotice', role: 'status' }, t('panel.loading'));
-        }
-        if (catalog.state === 'idle') {
-          return h('div', { className: 'dspNotice' }, t('panel.idle'));
-        }
-        if (catalog.entries.length > 0) {
-          return h('div', { className: 'dspNotice' }, t('hidden.count', { count: catalog.entries.length }));
-        }
-        return h('div', { className: 'dspNotice' }, t('panel.empty'));
+    function labelMetrics(label) {
+      const text = String(label || '');
+      const cached = labelMetricCache.get(text);
+      if (cached) return cached;
+      if (!labelSegmenter && typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+        labelSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+      }
+      const segments = labelSegmenter
+        ? Array.from(labelSegmenter.segment(text)).map(function (part) { return part.segment; })
+        : Array.from(text);
+      let units = 0;
+      let prefix = '';
+      for (const segment of segments) {
+        const code = segment.codePointAt(0);
+        const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(segment) || code >= 0x20000;
+        const unit = wide ? 1 : 0.5;
+        if (units + unit <= 9) prefix += segment;
+        units += unit;
+      }
+      const truncated = units > 10;
+      const result = {
+        text: truncated ? prefix + '…' : text,
+        width: truncated ? 120 : Math.max(24, Math.min(120, units * 12)),
+      };
+      if (labelMetricCache.size >= 500) labelMetricCache.clear();
+      labelMetricCache.set(text, result);
+      return result;
+    }
+
+    function compactNodeWidth(node) {
+      return Math.min(170, Math.max(56, 44 + labelMetrics(node.label).width + (node.collapsed ? 24 : 0)));
+    }
+
+    /** 纯布局：宽栏兄弟同层横排，窄栏缩进纵排，边使用正交折线。 */
+    function layoutGraph(nodes, width) {
+      const rects = {};
+      const edges = [];
+      if (width < 520) {
+        let y = 0;
+        nodes.forEach(function (node) {
+          const indent = 16 + node.depth * 16;
+          const nodeWidth = Math.max(40, Math.min(compactNodeWidth(node), Math.max(40, width - indent - 8)));
+          rects[node.id] = { x: indent, y: y, w: nodeWidth, h: 36, node: node };
+          y += 48;
+        });
+        nodes.forEach(function (node) {
+          const parent = rects[node.edgeParentId || node.parentId];
+          const child = rects[node.id];
+          if (!parent || !child) return;
+          const busX = parent.x + 2;
+          edges.push({
+            d: 'M' + busX + ',' + (parent.y + parent.h / 2) + 'V' + (child.y + child.h / 2) + 'H' + child.x,
+            state: node.state,
+            lifted: node.lifted,
+          });
+        });
+        return { rects: rects, edges: edges, height: Math.max(44, y - 12) };
       }
 
-      const reserveDisclosure = entries.some(function (e) { return canExpand(e, listState); });
+      const levels = [];
+      nodes.forEach(function (node) {
+        if (levels[node.depth] === undefined) levels[node.depth] = [];
+        levels[node.depth].push(node);
+      });
+      let y = 0;
+      for (let depth = 0; depth < levels.length; depth++) {
+        const level = levels[depth];
+        const indent = depth * 16;
+        const available = Math.max(96, width - indent - 24);
+        const levelWidth = level.reduce(function (sum, node) { return sum + compactNodeWidth(node); }, 0) + (level.length - 1) * 12;
+        if (levelWidth > available) return layoutGraph(nodes, 519);
+        let x = indent + Math.max(0, (width - indent - levelWidth) / 2);
+        level.forEach(function (node) {
+          const nodeWidth = compactNodeWidth(node);
+          rects[node.id] = { x: x, y: y, w: nodeWidth, h: 36, node: node };
+          x += nodeWidth + 12;
+        });
+        y += 68;
+      }
+      nodes.forEach(function (node) {
+        const parent = rects[node.edgeParentId || node.parentId];
+        const child = rects[node.id];
+        if (!parent || !child) return;
+        const sx = parent.x + parent.w / 2;
+        const sy = parent.y + parent.h;
+        const tx = child.x + child.w / 2;
+        const midY = sy + (child.y - sy) / 2;
+        edges.push({
+          d: 'M' + sx + ',' + sy + 'V' + midY + 'H' + tx + 'V' + child.y,
+          state: node.state,
+          lifted: node.lifted,
+        });
+      });
+      return { rects: rects, edges: edges, height: Math.max(44, y - 12) };
+    }
 
-      return h('div', { role: 'tree', className: 'dspTree' }, entries.map(function (entry) {
-        const external = entry.mode === 'external';
-        const expandable = canExpand(entry, listState);
-        const failedChildren = childCatalogFailed(entry, listState);
-        const isExpanded = expandable && !collapsed.has(entry.id);
-        const isCurrent = entry.id === currentSessionId;
-        const summary = listState.byId[entry.id];
-        const migration = (summary !== undefined && summary.formatStatus === 'migration-required') ||
-          (listState.projectionsBySession[entry.id] !== undefined &&
-            listState.projectionsBySession[entry.id].state === 'migration-required');
-
-        const state = entryState(entry, listState, statuses);
-        const running = state === 'running';
-
-        const description = entry.label || (summary !== undefined ? summary.title : undefined);
-        // 只用目录里真正的 name（continuable / external 才有）。
-        // 旧写法回退到会话 id，会让一次性子代理的副标题塞满一长串 id，卡片彼此更难分辨。
-        const name = typeof entry.name === 'string' && entry.name !== '' ? entry.name : undefined;
-        const primaryLabel = description || name || '#' + String(entry.id).slice(-4);
-        const secondaryLabel = description && name !== undefined ? name : undefined;
-
-        const mode = external ? t('mode.external')
-          : entry.mode === 'unknown' ? t('mode.unknown')
-          : entry.mode === 'one-shot' ? t('mode.oneShot')
-          : t('mode.continuable');
-        const stateLabel = state === 'external' ? undefined
-          : state === 'running' ? t('state.running')
-          : state === 'completed' ? t('state.completed')
-          : state === 'failed' ? t('state.failed')
-          : t('state.idle');
-        const secondary = [secondaryLabel, mode, stateLabel]
-          .filter(function (v) { return v !== undefined && v !== ''; })
-          .join(' · ');
-
-        const totalTokens = tokenTotal(projectionValue(listState, entry.id, 'tokenUsage'));
-        const tokenMetric = totalTokens === undefined ? undefined : formatTokens(totalTokens, t);
-        const durationMs = timingMs(projectionValue(listState, entry.id, 'subagentTiming'), entry.activity, now);
-        const durationMetric = durationMs === undefined ? undefined : formatDuration(durationMs, t);
-        const metrics = [tokenMetric, durationMetric]
-          .filter(function (v) { return v !== undefined; })
-          .join(' · ');
-        // 两行堆叠渲染，title 保留单行文本供悬停查看。
-        const metricRows = [tokenMetric, durationMetric]
-          .filter(function (v) { return v !== undefined; });
-
-        const detailOpen = detailId === entry.id;
-        const detailDomId = 'dsp-detail-' + entry.id;
-        const inert = external || migration;
-
-        const onToggleDetail = function () {
-          if (migration) return;
-          setDetailId(detailOpen ? undefined : entry.id);
-          if (!detailOpen) void refreshOne(entry.id);
-        };
-        const onOpenMain = function () {
-          if (inert) return;
-          openMain({ parentSessionId: parentId, childSessionId: entry.id, mode: entry.mode });
-          closePanel();
-        };
-        const onAside = function (event) {
-          if (event && typeof event.preventDefault === 'function') {
+    const GraphNode = React.memo(function GraphNode(props) {
+      const node = props.node;
+      const rect = props.rect;
+      const isCollapsed = props.isCollapsed;
+      const isActive = props.isActive;
+      const displayLabel = props.displayLabel;
+      const nodeChildren = [
+        h('button', {
+          key: 'main', type: 'button', className: 'dawGraphNodeButton',
+          'data-daw-node-id': node.id,
+          'data-state': node.state,
+          'data-lifted': node.lifted ? 'true' : undefined,
+          'data-flash': props.flash ? 'true' : undefined,
+          'aria-label': props.fullLabel || displayLabel,
+          'aria-disabled': node.isRoot ? undefined : (node.inert || undefined),
+          'aria-describedby': isActive ? 'daw-popover-' + node.id : undefined,
+          onPointerDown: function (event) {
+            props.pointerType.current = event.pointerType || 'mouse';
+            props.pointerPoint.current = { x: event.clientX, y: event.clientY };
+          },
+          onClick: function (event) {
+            if (node.inert) return;
+            if (props.pointerType.current !== 'mouse' && !isActive) {
+              props.openDetails(node, event.currentTarget, 0, props.pointerPoint.current);
+              return;
+            }
+            openAside({ parentSessionId: node.parentId, childSessionId: node.id, mode: node.mode });
+          },
+          onPointerEnter: function (event) {
+            props.pointerType.current = event.pointerType || 'mouse';
+            props.pointerPoint.current = { x: event.clientX, y: event.clientY };
+            if (props.pointerType.current === 'mouse') props.openDetails(node, event.currentTarget, undefined, props.pointerPoint.current);
+          },
+          onPointerMove: function (event) {
+            if (props.pointerType.current !== 'mouse') return;
+            props.updatePointerPoint(node.id, { x: event.clientX, y: event.clientY });
+          },
+          onMouseLeave: props.closeSoon,
+          onFocus: function (event) {
+            if (props.suppressFocus.current) { props.suppressFocus.current = false; return; }
+            const keyboard = typeof event.currentTarget.matches === 'function' && event.currentTarget.matches(':focus-visible');
+            props.openDetails(node, event.currentTarget, keyboard ? 0 : 100, keyboard ? undefined : props.pointerPoint.current);
+          },
+          onBlur: props.closeSoon,
+          onKeyDown: function (event) { props.onNodeKeyDown(event, node); },
+        },
+          !node.isRoot && node.mode !== 'external' ? h(StatusGlyph, { state: node.state }) : null,
+          h('span', { className: 'dawGraphLabel' }, displayLabel),
+          isCollapsed ? h('span', { className: 'dawGraphCount' }, '+' + props.collapsedCount) : null,
+        ),
+      ];
+      if (node.expandable) {
+        nodeChildren.unshift(h('button', {
+          key: 'disclosure', type: 'button', className: 'dawGraphDisclosure',
+          tabIndex: -1,
+          'aria-label': props.t(isCollapsed ? 'branch.expand' : 'branch.collapse'),
+          'aria-expanded': !isCollapsed,
+          onClick: function (event) {
             event.preventDefault();
             event.stopPropagation();
-          }
-          if (external) return;
-          openAside({ parentSessionId: parentId, childSessionId: entry.id, mode: entry.mode });
+            props.toggleBranch(node.id);
+          },
+        }, h(ChevronIcon, { size: 11 })));
+      }
+      return h('div', {
+        key: node.id,
+        className: 'dawGraphNode',
+        style: { left: rect.x + 'px', top: rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px' },
+        onContextMenu: function (event) { props.onNodeContextMenu(event, node); },
+      }, nodeChildren);
+    }, function (previous, next) {
+      return previous.node === next.node && previous.rect === next.rect &&
+        previous.isCollapsed === next.isCollapsed && previous.isActive === next.isActive &&
+        previous.flash === next.flash && previous.displayLabel === next.displayLabel &&
+        previous.collapsedCount === next.collapsedCount && previous.t === next.t &&
+        previous.onNodeKeyDown === next.onNodeKeyDown && previous.updatePointerPoint === next.updatePointerPoint &&
+        previous.onNodeContextMenu === next.onNodeContextMenu;
+    });
+
+    function popoverPosition(anchor, point, height) {
+      const width = 280;
+      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const boxHeight = Math.max(80, Math.min(height || 280, viewportHeight - 16));
+      const centerX = point && typeof point.x === 'number' ? Math.min(point.x, anchor.left) : anchor.left;
+      const centerY = point && typeof point.y === 'number' ? point.y : (anchor.top + anchor.bottom) / 2;
+      return {
+        left: Math.max(8, Math.min(centerX - width - 12, viewportWidth - width - 8)),
+        top: Math.max(8, Math.min(centerY - boxHeight / 2, viewportHeight - boxHeight - 8)),
+        width: width,
+      };
+    }
+
+    function clampPopoverPosition(position, width, height) {
+      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const boxWidth = width || 280;
+      const boxHeight = height || 280;
+      return {
+        left: Math.max(8, Math.min(position.left, viewportWidth - boxWidth - 8)),
+        top: Math.max(8, Math.min(position.top, viewportHeight - boxHeight - 8)),
+        width: boxWidth,
+      };
+    }
+
+    const GraphView = React.memo(function GraphView(props) {
+      const listState = props.listState;
+      const statuses = props.statuses;
+      const t = props.t;
+      const collapsed = props.collapsed;
+      const hidden = props.hidden;
+      const rootId = props.parentId;
+      const now = props.now;
+      const limit = props.limit === undefined ? 200 : props.limit;
+      const nodes = React.useMemo(function () {
+        return buildGraph(listState, statuses, rootId, collapsed, hidden, limit);
+      }, [listState, statuses, rootId, collapsed, hidden, limit]);
+      const widthState = React.useState(320);
+      const width = widthState[0];
+      const setWidth = widthState[1];
+      const rootRef = React.useRef(null);
+      const activeState = React.useState(null);
+      const active = activeState[0];
+      const setActive = activeState[1];
+      const activeRef = React.useRef(null);
+      activeRef.current = active;
+      // 固定列表：每个节点可各自固定一个悬浮窗，独立拖动/关闭。
+      const MAX_PINNED = 6;
+      const pinnedListState = React.useState([]);
+      const pinnedList = pinnedListState[0];
+      const setPinnedList = pinnedListState[1];
+      const pinnedRefs = React.useRef(new Map());
+      const menuState = React.useState(null);
+      const menu = menuState[0];
+      const setMenu = menuState[1];
+      const timers = React.useRef({ open: null, close: null });
+      const popoverRef = React.useRef(null);
+      const pointerType = React.useRef('mouse');
+      const pointerPoint = React.useRef(null);
+      const suppressFocus = React.useRef(false);
+      const layout = React.useMemo(function () { return layoutGraph(nodes, width); }, [nodes, width]);
+      const projectionKey = React.useMemo(function () {
+        return nodes.map(function (node) { return node.id; }).join('|');
+      }, [nodes]);
+      React.useEffect(function () {
+        const missing = nodes.filter(function (node) {
+          return !node.isRoot && !node.inert &&
+            (node.projectionState === undefined || node.projectionState === 'idle');
+        }).map(function (node) { return node.id; });
+        if (missing.length > 0) void refreshMany(missing);
+      }, [projectionKey]);
+      React.useEffect(function () {
+        const current = activeRef.current;
+        if (current && !nodes.some(function (node) { return node.id === current.node.id; })) setActive(null);
+        // 节点被折叠/清除时同步清掉它的固定悬浮窗。
+        setPinnedList(function (list) {
+          const alive = list.filter(function (entry) { return nodes.some(function (node) { return node.id === entry.node.id; }); });
+          return alive.length === list.length ? list : alive;
+        });
+      }, [projectionKey]);
+
+      React.useEffect(function () {
+        const element = rootRef.current;
+        if (!element) return undefined;
+        const update = function () { setWidth(element.clientWidth || 520); };
+        update();
+        if (typeof ResizeObserver === 'function') {
+          const observer = new ResizeObserver(update);
+          observer.observe(element);
+          return function () { observer.disconnect(); };
+        }
+        return undefined;
+      }, [nodes.length > 1 || collapsed.has(rootId)]);
+
+      React.useEffect(function () {
+        return function () {
+          if (timers.current.open !== null) clearTimeout(timers.current.open);
+          if (timers.current.close !== null) clearTimeout(timers.current.close);
         };
-        const onToggleBranch = function (event) {
-          if (event && typeof event.preventDefault === 'function') {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-          if (!expandable) return;
-          if (!isExpanded) void refreshOne(entry.id);
-          toggleBranch(entry.id);
+      }, []);
+
+      React.useEffect(function () {
+        if (!active) return undefined;
+        // 外点只关临时浮窗；固定列表里的悬浮窗不受影响（各自由 ×/Esc/取消固定关闭）。
+        const onPointerDown = function (event) {
+          const target = event.target;
+          if (!target || typeof target.closest !== 'function') return;
+          if (target.closest('[data-daw-popover]') || target.closest('[data-daw-node-id="' + active.node.id + '"]')) return;
+          setActive(null);
         };
-        const onStop = function (event) {
-          if (event && typeof event.preventDefault === 'function') {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-          // 中断是「被接受的请求」，失败也可能只是一个 {ok:false} 结果，
-          // 不能当成成功；把拒绝原因交给面板显示。
-          void requestStop(entry.id).then(function (result) {
-            if (!result.ok) reportError(t('action.stop') + ': ' + result.message);
+        document.addEventListener('pointerdown', onPointerDown, true);
+        return function () {
+          document.removeEventListener('pointerdown', onPointerDown, true);
+        };
+      }, [active && active.node.id]);
+
+      React.useEffect(function () {
+        if (!active && pinnedList.length === 0) return undefined;
+        let frame = 0;
+        const onScroll = function () {
+          if (frame) return;
+          frame = (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function (callback) { return setTimeout(callback, 16); })(function () {
+            frame = 0;
+            const current = activeRef.current;
+            if (current && popoverRef.current) {
+              const anchor = current.element.getBoundingClientRect();
+              const position = popoverPosition(anchor, current.point, popoverRef.current.getBoundingClientRect().height);
+              popoverRef.current.style.left = position.left + 'px';
+              popoverRef.current.style.top = position.top + 'px';
+            }
+            pinnedList.forEach(function (entry) {
+              const ref = pinnedRefs.current.get(entry.key);
+              if (!ref || !ref.current) return;
+              const position = entry.manual
+                ? clampPopoverPosition(entry.manual, ref.current.getBoundingClientRect().width, ref.current.getBoundingClientRect().height)
+                : popoverPosition(entry.element.getBoundingClientRect(), entry.point, ref.current.getBoundingClientRect().height);
+              ref.current.style.left = position.left + 'px';
+              ref.current.style.top = position.top + 'px';
+            });
           });
         };
-        const onClear = function (event) {
-          if (event && typeof event.preventDefault === 'function') {
+        document.addEventListener('scroll', onScroll, true);
+        window.addEventListener('resize', onScroll);
+        return function () {
+          document.removeEventListener('scroll', onScroll, true);
+          window.removeEventListener('resize', onScroll);
+          if (frame) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+            else clearTimeout(frame);
+          }
+        };
+      }, [active && active.node.id, pinnedList]);
+
+      const cancelTimers = React.useCallback(function () {
+        if (timers.current.open !== null) clearTimeout(timers.current.open);
+        if (timers.current.close !== null) clearTimeout(timers.current.close);
+        timers.current.open = null;
+        timers.current.close = null;
+      }, []);
+      const updatePointerPoint = React.useCallback(function (nodeId, point) {
+        pointerPoint.current = point;
+        const current = activeRef.current;
+        if (current && current.node.id === nodeId) setActive(Object.assign({}, current, { point: point }));
+      }, []);
+      const openDetails = React.useCallback(function (node, element, delay, point) {
+        if (node.isRoot) return;
+        // 已固定的节点不再出临时浮窗，避免同一节点两个浮窗重叠。
+        if (pinnedList.some(function (entry) { return entry.node.id === node.id; })) return;
+        cancelTimers();
+        timers.current.open = setTimeout(function () {
+          setActive({ node: node, element: element, openedAt: Date.now(), point: pointerType.current === 'mouse' ? (pointerPoint.current || point) : point });
+        }, delay === undefined ? 100 : delay);
+      }, [cancelTimers, pinnedList]);
+      const closeSoon = React.useCallback(function () {
+        cancelTimers();
+        timers.current.close = setTimeout(function () { setActive(null); }, 150);
+      }, [cancelTimers]);
+      const closeNow = React.useCallback(function (restoreFocus) {
+        const current = activeRef.current;
+        cancelTimers();
+        setActive(null);
+        if (restoreFocus && current && rootRef.current) {
+          suppressFocus.current = true;
+          const element = rootRef.current.querySelector('[data-daw-node-id="' + current.node.id + '"]');
+          if (element && typeof element.focus === 'function') element.focus();
+          else suppressFocus.current = false;
+        }
+      }, [cancelTimers]);
+      /** 把当前临时浮窗转为固定（追加到固定列表）。 */
+      const pinActive = React.useCallback(function () {
+        const current = activeRef.current;
+        if (!current) return;
+        if (pinnedList.length >= MAX_PINNED) {
+          if (props.reportError) props.reportError(t('popover.maxPinned', { count: MAX_PINNED }));
+          return;
+        }
+        setPinnedList(function (list) {
+          return list.concat([{ key: current.node.id, node: current.node, element: current.element, openedAt: current.openedAt, point: current.point, manual: null }]);
+        });
+        setActive(null);
+      }, [pinnedList, props.reportError, t]);
+      const unpinEntry = React.useCallback(function (key) {
+        setPinnedList(function (list) { return list.filter(function (entry) { return entry.key !== key; }); });
+        pinnedRefs.current.delete(key);
+      }, []);
+      const setEntryManual = React.useCallback(function (key, manual) {
+        setPinnedList(function (list) {
+          return list.map(function (entry) { return entry.key === key ? Object.assign({}, entry, { manual: manual }) : entry; });
+        });
+      }, []);
+      const ensurePinnedRef = React.useCallback(function (key) {
+        let ref = pinnedRefs.current.get(key);
+        if (!ref) { ref = { current: null }; pinnedRefs.current.set(key, ref); }
+        return ref;
+      }, []);
+      const onNodeContextMenu = React.useCallback(function (event, node) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (node.isRoot) return;
+        closeNow(false);
+        setMenu({ node: node, x: event.clientX, y: event.clientY });
+      }, [closeNow]);
+      /** 右键菜单：外点 / Esc / 滚动关闭；点菜单内部不关。 */
+      React.useEffect(function () {
+        if (!menu) return undefined;
+        const close = function () { setMenu(null); };
+        const onPointerDown = function (event) {
+          const target = event.target;
+          if (target && typeof target.closest === 'function' && target.closest('[data-daw-node-menu]')) return;
+          setMenu(null);
+        };
+        // 命名函数表达式的名字只在函数自身内部可见；清理函数必须引用外层变量。
+        const onKeyDown = function (event) { if (event.key === 'Escape') close(); };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        document.addEventListener('scroll', close, true);
+        return function () {
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          document.removeEventListener('keydown', onKeyDown, true);
+          document.removeEventListener('scroll', close, true);
+        };
+      }, [menu && menu.node.id]);
+      const onNodeKeyDown = React.useCallback(function (event, node) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          closeNow(true);
+          event.currentTarget.focus();
+          return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+          const elements = Array.prototype.slice.call(rootRef.current.querySelectorAll('[data-daw-node-id]'));
+          const index = elements.indexOf(event.currentTarget);
+          if (elements.length > 0 && index >= 0) {
+            event.preventDefault();
+            const next = event.key === 'Home' ? 0
+              : event.key === 'End' ? elements.length - 1
+              : event.key === 'ArrowDown' ? Math.min(elements.length - 1, index + 1)
+              : Math.max(0, index - 1);
+            elements[next].focus();
+            openDetails(nodes[next], elements[next], 0);
+          }
+          return;
+        }
+        if (event.key === 'ArrowRight' && node.expandable && collapsed.has(node.id)) {
+          event.preventDefault();
+          props.toggleBranch(node.id);
+          return;
+        }
+        if (event.key === 'ArrowLeft' && node.expandable && !collapsed.has(node.id)) {
+          event.preventDefault();
+          props.toggleBranch(node.id);
+          return;
+        }
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!node.inert) openAside({ parentSessionId: node.parentId, childSessionId: node.id, mode: node.mode });
+        }
+      }, [collapsed, nodes, openDetails]);
+
+      const collapsedCounts = React.useMemo(function () {
+        const counts = {};
+        nodes.forEach(function (node) {
+          if (node.expandable && collapsed.has(node.id)) counts[node.id] = deriveCatalog(listState, statuses, node.id).entries.length;
+        });
+        return counts;
+      }, [nodes, collapsed, listState, statuses]);
+
+      nodes.forEach(function (node) {
+        if (!node.isRoot) noteCompletion(node, listState, statuses, node.state, now);
+      });
+      const flashIds = new Set(nodes.filter(function (node) {
+        return node.state === 'completed' && isFreshlyCompleted(node, listState, statuses, now);
+      }).map(function (node) { return node.id; }));
+      if (nodes.length <= 1 && !collapsed.has(rootId)) {
+        const state = deriveCatalog(listState, statuses, rootId).state;
+        if (state === 'migration-required') return h('div', { className: 'dspNotice', role: 'status' }, t('panel.migration'));
+        if (state === 'error') {
+          return h('div', { className: 'dspError', role: 'alert' },
+            h('span', null, t('catalog.failed')),
+            h('button', { type: 'button', className: 'dspRetry', onClick: function () { void prepareLevel(rootId, true); } }, t('panel.refresh')),
+          );
+        }
+        if (state !== 'ready') return h('div', { className: 'dspNotice', role: 'status' }, t('panel.loading'));
+        return h('div', { className: 'dspNotice' }, hidden.size > 0 ? t('hidden.count', { count: hidden.size }) : t('panel.empty'));
+      }
+      const failedIds = nodes.filter(function (node) { return node.projectionState === 'error'; }).map(function (node) { return node.id; });
+      return h('div', { className: 'dawGraphWrap' },
+        nodes.truncated ? h('div', { className: 'dspNotice' },
+          h('span', null, t('graph.truncated')),
+          h('button', { type: 'button', className: 'dspLinkButton', onClick: props.onLoadMore, }, t('graph.loadMore')),
+        ) : null,
+        h('div', { className: 'dawGraph', ref: rootRef },
+        h('svg', { className: 'dawGraphEdges', width: '100%', height: layout.height, 'aria-hidden': true },
+          layout.edges.map(function (edge, index) {
+            return h('path', {
+              key: 'edge-' + index, d: edge.d,
+              className: 'dawGraphEdge', 'data-state': edge.state,
+              'data-lifted': edge.lifted ? 'true' : undefined,
+              fill: 'none',
+            });
+          }),
+        ),
+        nodes.map(function (node) {
+          return h(GraphNode, {
+            key: node.id,
+            node: node,
+            rect: layout.rects[node.id],
+            isCollapsed: node.expandable && collapsed.has(node.id),
+            isActive: (active && active.node.id === node.id) || pinnedList.some(function (entry) { return entry.node.id === node.id; }),
+            displayLabel: node.isRoot ? t('graph.start') : labelMetrics(node.label).text,
+            fullLabel: node.label + ' #' + String(node.id).slice(-4),
+            flash: flashIds.has(node.id),
+            collapsedCount: collapsedCounts[node.id],
+            t: t,
+            toggleBranch: props.toggleBranch,
+            openDetails: openDetails,
+            closeSoon: closeSoon,
+            onNodeKeyDown: onNodeKeyDown,
+            onNodeContextMenu: onNodeContextMenu,
+            pointerType: pointerType,
+            pointerPoint: pointerPoint,
+            updatePointerPoint: updatePointerPoint,
+            suppressFocus: suppressFocus,
+          });
+        }),
+        ),
+        h(BodyPortal, null,
+          pinnedList.map(function (entry, index) {
+            return h(GraphPopover, {
+              key: entry.key,
+              node: entry.node, anchorElement: entry.element, openedAt: entry.openedAt, point: entry.point, listState: listState,
+              pinned: true,
+              onTogglePin: function () { unpinEntry(entry.key); },
+              manualPosition: entry.manual,
+              onManualPositionChange: function (position) { setEntryManual(entry.key, position); },
+              onDragStart: function () {},
+              popoverKind: 'pinned', zIndex: 1000 + index,
+              statuses: statuses, t: t, onMouseEnter: cancelTimers, onMouseLeave: function () {},
+              onFocus: cancelTimers, onBlur: function () {}, onClose: function () { unpinEntry(entry.key); },
+              dismiss: props.dismiss, reportError: props.reportError, popoverRef: ensurePinnedRef(entry.key),
+            });
+          }),
+          active ? h(GraphPopover, {
+            node: active.node, anchorElement: active.element, openedAt: active.openedAt, point: active.point, listState: listState,
+            pinned: false,
+            onTogglePin: pinActive,
+            manualPosition: null, onManualPositionChange: function () {},
+            onDragStart: function () {},
+            popoverKind: 'main', zIndex: 1050,
+            statuses: statuses, t: t, onMouseEnter: cancelTimers, onMouseLeave: closeSoon,
+            onFocus: cancelTimers, onBlur: closeSoon, onClose: function () { closeNow(true); },
+            dismiss: props.dismiss, reportError: props.reportError, popoverRef: popoverRef,
+          }) : null,
+          menu ? h(NodeContextMenu, {
+            node: menu.node, x: menu.x, y: menu.y, t: t,
+            dismiss: props.dismiss, reportError: props.reportError,
+            onClose: function () { setMenu(null); },
+          }) : null,
+        ),
+        failedIds.length > 0 ? h('div', { className: 'dspRowError', role: 'alert' },
+          h('span', null, t('catalog.failed')),
+          h('button', { type: 'button', className: 'dspRetry', onClick: function () { void refreshMany(failedIds, true); } }, t('panel.refresh')),
+        ) : null,
+      );
+    });
+
+    function GraphPopover(props) {
+      const node = props.node;
+      const t = props.t;
+      const now = props.openedAt === undefined ? props.now : props.openedAt;
+      const listState = props.listState;
+      const statuses = props.statuses;
+      const anchor = props.anchorElement.getBoundingClientRect();
+      const dragRef = React.useRef(null);
+      (React.useLayoutEffect || React.useEffect)(function () {
+        if (!props.popoverRef || !props.popoverRef.current || (anchor.width === 0 && anchor.height === 0)) return;
+        const position = props.manualPosition
+          ? clampPopoverPosition(props.manualPosition, props.popoverRef.current.getBoundingClientRect().width, props.popoverRef.current.getBoundingClientRect().height)
+          : popoverPosition(anchor, props.point, props.popoverRef.current.getBoundingClientRect().height);
+        props.popoverRef.current.style.left = position.left + 'px';
+        props.popoverRef.current.style.top = position.top + 'px';
+      }, [props.point && props.point.x, props.point && props.point.y, props.node.id, anchor.left, anchor.top, props.manualPosition]);
+      if (anchor.width === 0 && anchor.height === 0) return null;
+      const position = props.manualPosition
+        ? clampPopoverPosition(props.manualPosition, props.popoverRef && props.popoverRef.current ? props.popoverRef.current.getBoundingClientRect().width : 280, props.popoverRef && props.popoverRef.current ? props.popoverRef.current.getBoundingClientRect().height : 280)
+        : popoverPosition(anchor, props.point, props.popoverRef && props.popoverRef.current ? props.popoverRef.current.getBoundingClientRect().height : 280);
+      const selection = node.inert ? undefined : selectionOf(listState, node.id);
+      const usage = projectionValue(listState, node.id, 'tokenUsage');
+      const total = tokenTotal(usage);
+      const timing = projectionValue(listState, node.id, 'subagentTiming');
+      const duration = timingMs(timing, node.state === 'running' ? 'running' : 'inactive', props.now);
+      const created = formatRelative(node.createdAt, now, t);
+      const absolute = formatCreated(node.createdAt);
+      const mode = node.mode === 'external' ? t('mode.external')
+        : node.mode === 'one-shot' ? t('mode.oneShot')
+        : node.mode === 'unknown' ? t('mode.unknown')
+        : t('mode.continuable');
+      const state = node.state === 'external' ? mode
+        : node.state === 'running' ? t('state.running')
+        : node.state === 'completed' ? t('state.completed')
+        : node.state === 'failed' ? t('state.failed')
+        : t('state.idle');
+      const width = position.width || 280;
+      const rows = [];
+      const stop = function () {
+        void requestStop(node.id).then(function (result) {
+          if (!result.ok) props.reportError(t('action.stop') + ': ' + result.message);
+        });
+      };
+      const onTitlePointerDown = function (event) {
+        if (!props.pinned || (event.button !== undefined && event.button !== 0)) return;
+        if (event.target && typeof event.target.closest === 'function' && event.target.closest('button')) return;
+        const popover = event.currentTarget.closest('[data-daw-popover]');
+        if (!popover) return;
+        const rect = popover.getBoundingClientRect();
+        dragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      };
+      const onTitlePointerMove = function (event) {
+        const drag = dragRef.current;
+        if (!drag || event.pointerId !== drag.id || !props.onManualPositionChange) return;
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (!drag.started && Math.abs(dx) + Math.abs(dy) < 3) return;
+        if (!drag.started) {
+          drag.started = true;
+          if (props.onDragStart) props.onDragStart({ left: drag.left, top: drag.top });
+        }
+        props.onManualPositionChange({
+          left: Math.max(8, Math.min(drag.left + dx, window.innerWidth - drag.width - 8)),
+          top: Math.max(8, Math.min(drag.top + dy, window.innerHeight - drag.height - 8)),
+        });
+      };
+      const onTitlePointerEnd = function (event) {
+        const drag = dragRef.current;
+        if (!drag || event.pointerId !== drag.id) return;
+        dragRef.current = null;
+        if (typeof event.currentTarget.hasPointerCapture === 'function' && event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      };
+      const field = function (key, label, value, title) {
+        if (value === undefined) return;
+        rows.push(h('div', { key: key, className: 'dawPopoverRow', title: title },
+          h('span', { className: 'dawPopoverKey' }, label),
+          h('span', { className: 'dawPopoverValue' }, value),
+        ));
+      };
+      field('created', t('detail.created'), created, absolute);
+      if (selection !== undefined) {
+        field('model', t('card.model'), selection.provider + ' / ' + selection.model +
+          (selection.reasoningEffort ? ' · ' + selection.reasoningEffort : ''));
+      }
+      if (total !== undefined) field('tokens', t('token.total'), formatTokens(total, t));
+      if (duration !== undefined) {
+        rows.push(h('div', { key: 'duration', className: 'dawPopoverRow' },
+          h('span', { className: 'dawPopoverKey' }, t('meta.durationLabel')),
+          h('span', { className: 'dawPopoverValue' }, formatDuration(duration, t)),
+        ));
+      }
+      field('mode', t('card.mode'), mode);
+      return h('div', {
+        id: 'daw-popover-' + node.id,
+        ref: props.popoverRef,
+        className: 'dawPopover',
+        'data-daw-popover': props.popoverKind || 'main',
+        'data-pinned': props.pinned ? 'true' : 'false',
+        role: 'dialog',
+        'aria-label': node.label,
+        tabIndex: -1,
+        style: { left: position.left + 'px', top: position.top + 'px', width: width + 'px', zIndex: props.zIndex },
+        onMouseEnter: props.onMouseEnter,
+        onMouseLeave: props.onMouseLeave,
+        onFocus: props.onFocus,
+        onBlur: props.onBlur,
+        onPointerDown: function (event) { event.stopPropagation(); },
+        onPointerMove: function (event) { event.stopPropagation(); },
+        onPointerUp: function (event) { event.stopPropagation(); },
+        onClick: function (event) { event.stopPropagation(); },
+        onContextMenu: function (event) { event.stopPropagation(); },
+        onKeyDown: function (event) {
+          if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
+            props.onClose();
           }
-          // 门控：运行中的子代理不可清除，必须先终止。
-          if (running) return;
-          dismiss(entry.id);
-        };
-
-        const cardAddress = {
-          parentSessionId: parentId,
-          childSessionId: entry.id,
-          mode: external ? 'unknown' : entry.mode,
-        };
-
-        // 该子会话实际使用的供应商与模型
-        const selection = inert ? undefined : selectionOf(listState, entry.id);
-        const avatarText = external ? '外' : Array.from(primaryLabel)[0] || '·';
-
-        const cardHead = [
-          expandable
-            ? h('button', {
-              key: 'disc', type: 'button', className: 'dspDisclosure', tabIndex: -1,
-              'aria-expanded': isExpanded,
-              'aria-label': t(isExpanded ? 'branch.collapse' : 'branch.expand'),
-              onClick: onToggleBranch,
-            }, h(ChevronIcon, { size: 12 }))
-            : (reserveDisclosure ? h('span', { key: 'discSpace', className: 'dspDisclosureSpace' }) : null),
-          // 首字徽标：多张卡片并排时最省力的区分锚点。
-          h('span', {
-            key: 'avatar', className: 'dspAvatar',
-            'data-tone': external ? 'external' : undefined,
-            title: primaryLabel, 'aria-hidden': true,
-          }, avatarText),
-          h('span', { key: 'content', className: 'dspCardTitle' },
-            h('span', { key: 'titleLine', className: 'dspTitleLine' },
-              h('span', {
-                key: 'act', className: 'dspActivity',
-                title: stateLabel, 'aria-hidden': true,
-              }, h(StatusGlyph, { state: state })),
-              h('span', { key: 'label', className: 'dspLabel' }, primaryLabel),
-            ),
-            h('span', { key: 'subLine', className: 'dspSubLine' },
-              secondary !== ''
-                ? h('span', { key: 'text', className: 'dspSecondary' }, secondary)
-                : null,
-              h('span', { key: 'id', className: 'dspId', title: entry.id }, '#' + String(entry.id).slice(-4)),
-            ),
-          ),
-          // 供应商 / 模型（上下两行）在前，token / 耗时在后。
-          (selection !== undefined || metricRows.length > 0)
-            ? h('span', { key: 'metrics', className: 'dspMetrics', title: metrics },
-              h('span', { key: 'pair', className: 'dspMetricPair' },
-                selection !== undefined
-                  ? h('span', {
-                    key: 'prov', className: 'dspMetricRow',
-                    title: t('card.provider') + ': ' + selection.provider,
-                  },
-                    h('span', { key: 'pl', className: 'dspMetricLabel' }, t('card.provider')),
-                    h('span', { key: 'pv', className: 'dspMetricValue' }, selection.provider),
-                  )
-                  : null,
-                selection !== undefined
-                  ? h('span', {
-                    key: 'model', className: 'dspMetricRow',
-                    title: t('card.model') + ': ' + selection.model,
-                  },
-                    h('span', { key: 'ml', className: 'dspMetricLabel' }, t('card.model')),
-                    h('span', { key: 'mv', className: 'dspMetricValue' }, selection.model),
-                  )
-                  : null,
-              ),
-              h('span', { key: 'values', className: 'dspMetricValues' },
-                metricRows.map(function (line, index) {
-                  return h('span', { key: 'v' + index, className: 'dspMetricValue' }, line);
-                })),
-            )
-            : null,
-          external || migration || !navState().asideAvailable
-            ? h('span', { key: 'tail', className: 'dspAsideButton', 'aria-hidden': true })
-            : h('button', {
-              key: 'tail', type: 'button', className: 'dspAsideButton', tabIndex: -1,
-              'aria-label': t('detail.openAside'),
-              title: t('detail.openAside'),
-              onClick: onAside,
-            }, h(ArrowUpRightIcon, { size: 13 })),
-          // 卡片右上角的单个清除：不必展开详情即可把这张卡从面板移除（仅隐藏，不动会话）。
-          // 运行中的卡片不给清除入口：先终止，再清除。
-          running
-            ? h('span', {
-              key: 'clearRow', className: 'dspRowClear', 'data-gated': 'true',
-              title: t('action.clearBlocked'), 'aria-hidden': true,
-            }, h(TrashIcon, { size: 11 }))
-            : h('button', {
-              key: 'clearRow', type: 'button', className: 'dspRowClear', tabIndex: -1,
-              'aria-label': t('action.clearRow', { label: primaryLabel }),
-              title: t('action.clearRow', { label: primaryLabel }) + ' — ' + t('hidden.note'),
-              onClick: onClear,
-            }, h(TrashIcon, { size: 11 })),
-        ];
-
-        const cardChildren = [
-          h('div', { key: 'head', className: 'dspCardHead' }, cardHead),
-          // 最近三行对话，动态跟随该子会话的事件流。
-          external
-            ? null
-            : h(CardPreview, {
-              key: 'lines', address: cardAddress, entry: entry, t: t, running: running,
-            }),
-        ];
-
-        const nodeChildren = [
+        },
+      },
+        h('div', { className: 'dawPopoverHead' },
           h('div', {
-            key: 'row',
-            'data-dsp-row': '',
-            // 官方目录用 treeitem（内部允许嵌套按钮）；role="button" 的子树会被
-            // 视为装饰，嵌套的真实按钮在辅助技术里不可用，故改用树语义。
-            role: 'treeitem',
-            'aria-level': level,
-            tabIndex: migration ? -1 : 0,
-            'aria-disabled': inert || undefined,
-            'aria-expanded': expandable ? isExpanded : undefined,
-            'aria-selected': detailOpen || undefined,
-            'aria-controls': detailOpen ? detailDomId : undefined,
-            'aria-current': isCurrent || undefined,
-            className: 'dspCard',
-            onClick: onToggleDetail,
-            onKeyDown: function (event) {
-              // 只处理卡片本身获得焦点时的按键：否则在卡内按钮或详情里的文本框上
-              // 按 Enter/方向键会被这张卡吞掉。
-              if (event.target !== event.currentTarget) return;
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                event.stopPropagation();
-                onToggleDetail();
-              } else if (event.key === 'ArrowRight' && expandable && !isExpanded) {
-                event.preventDefault();
-                event.stopPropagation();
-                onToggleBranch(event);
-              } else if (event.key === 'ArrowLeft' && isExpanded) {
-                event.preventDefault();
-                event.stopPropagation();
-                onToggleBranch(event);
-              }
-            },
-          }, cardChildren),
-        ];
-
-        if (failedChildren && !isExpanded) {
-          nodeChildren.push(h('div', { key: 'rowError', className: 'dspRowError', role: 'alert' },
-            h('span', { key: 'msg' }, t('catalog.failed')),
-            h('button', {
-              key: 'retry', type: 'button', className: 'dspRetry',
-              onClick: function (event) {
-                event.preventDefault();
-                event.stopPropagation();
-                void refreshOne(entry.id);
-              },
-            }, h(RefreshIcon, { size: 11 }), t('panel.refresh')),
-          ));
-        }
-
-        if (detailOpen) {
-          const address = cardAddress;
-          const createdText = formatCreated(entry.createdAt);
-          const metaParts = [
-            createdText !== undefined ? t('detail.created') + ' ' + createdText : undefined,
-            tokenMetric,
-            durationMetric !== undefined ? t('meta.duration', { value: durationMetric }) : undefined,
-            stateLabel,
-          ].filter(function (v) { return v !== undefined; }).join(' · ');
-          const capabilities = navState();
-
-          nodeChildren.push(h('div', {
-            key: 'detail',
-            id: detailDomId,
-            ref: function (el) {
-              if (el && typeof el.scrollIntoView === 'function') {
-                try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-              }
-            },
-            className: 'dspDetail',
-            role: 'group',
-            'aria-label': primaryLabel,
-          },
-            metaParts !== '' ? h('p', { key: 'meta', className: 'dspDetailMeta' }, metaParts) : null,
-            inert ? null : h('div', { key: 'actions', className: 'dspDetailActions' },
-              capabilities.mainAvailable
-                ? h('button', {
-                  key: 'main', type: 'button', className: 'dspDetailButton',
-                  onClick: onOpenMain,
-                }, t('detail.openMain'))
-                : null,
-              capabilities.asideAvailable
-                ? h('button', {
-                  key: 'aside', type: 'button', className: 'dspDetailButton',
-                  onClick: onAside,
-                }, h(ArrowUpRightIcon, { size: 11 }), t('detail.openAside'))
-                : null,
-            ),
-            h('div', { key: 'actions2', className: 'dspDetailActionsSecondary' },
-              // 终止键：运行中的卡片一律提供，点了才去尝试；失败会在面板顶部报出来。
-              (!inert && running)
-                ? h('button', {
-                  key: 'stop', type: 'button', className: 'dspDetailButton',
-                  title: t('action.stopHint'),
-                  onClick: onStop,
-                }, h(StopIcon, { size: 10 }), t('action.stop'))
-                : null,
-              // 清除同样受门控：运行中不给入口。
-              running
-                ? h('span', {
-                  key: 'clear', className: 'dspDetailButton', 'data-gated': 'true',
-                  title: t('action.clearBlocked'), 'aria-hidden': true,
-                }, h(TrashIcon, { size: 11 }), t('action.clear'))
-                : h('button', {
-                  key: 'clear', type: 'button', className: 'dspDetailButton',
-                  'data-danger': 'true',
-                  title: t('hidden.note'),
-                  onClick: onClear,
-                }, h(TrashIcon, { size: 11 }), t('action.clear')),
-            ),
-            h('p', { key: 'tTitle', className: 'dspTranscriptTitle' }, t('detail.transcript')),
-            h(TranscriptPreview, {
-              key: 'transcript', address: address, entry: entry, t: t, running: running,
-            }),
-          ));
-        }
-
-        if (isExpanded) {
-          nodeChildren.push(h('div', {
-            key: 'children', className: 'dspChildren',
-          },
-            h(PanelRows, {
-              parentId: entry.id, level: level + 1, listState: listState,
-              statuses: statuses, now: now, currentSessionId: currentSessionId,
-              collapsed: collapsed, toggleBranch: toggleBranch,
-              detailId: detailId, setDetailId: setDetailId,
-              hidden: hidden, dismiss: dismiss,
-              closePanel: closePanel, t: t, reportError: reportError,
-              nested: true,
-            }),
-          ));
-        }
-
-        return h('div', {
-          key: 'node-' + entry.id,
-          className: 'dspNode',
-          'data-open': isExpanded ? 'true' : 'false',
-          'data-current': isCurrent ? 'true' : 'false',
-          'data-state': state,
-          // 原本在已清除卡片之下、被上提一层的条目
-          'data-lifted': entry.lifted === true ? 'true' : undefined,
-          // 刚完成的卡片：边框走一圈旋转彩环，30 秒后自动停
-          'data-flash': isFreshlyCompleted(entry, listState, statuses, now) ? 'true' : undefined,
-        }, nodeChildren);
-      }));
+            className: 'dawPopoverTitle',
+            onPointerDown: onTitlePointerDown,
+            onPointerMove: onTitlePointerMove,
+            onPointerUp: onTitlePointerEnd,
+            onPointerCancel: onTitlePointerEnd,
+            onLostPointerCapture: onTitlePointerEnd,
+          }, node.label),
+          h('button', {
+            type: 'button', className: 'dspIconButton dawPopoverPin',
+            'data-pinned': props.pinned ? 'true' : 'false',
+            'aria-label': t(props.pinned ? 'popover.unpin' : 'popover.pin'),
+            'aria-pressed': props.pinned === true,
+            title: t(props.pinned ? 'popover.unpin' : 'popover.pin'),
+            onClick: function (event) { event.stopPropagation(); props.onTogglePin(); },
+          }, h(PinIcon, { size: 12 })),
+          h('button', { type: 'button', className: 'dspIconButton', 'aria-label': t('popover.close'), onClick: props.onClose }, '×'),
+        ),
+        h('div', { className: 'dawPopoverState', 'data-state': node.state },
+          h(StatusGlyph, { state: node.state }),
+          h('span', null, state),
+          h('span', { className: 'dawGraphId' }, '#' + String(node.id).slice(-4)),
+        ),
+        h('div', { className: 'dawPopoverFields' }, rows),
+        total !== undefined ? h('div', { className: 'dawTokenBreakdown' },
+          h('span', null, t('token.input') + ': ' + formatTokens(usage.uncachedInputTokens || 0, t)),
+          h('span', null, t('token.output') + ': ' + formatTokens(usage.outputTokens || 0, t)),
+          h('span', null, t('token.cacheRead') + ': ' + formatTokens(usage.cacheReadTokens || 0, t)),
+          h('span', null, t('token.cacheWrite') + ': ' + formatTokens(usage.cacheWriteTokens || 0, t)),
+        ) : null,
+        h('div', { className: 'dawPopoverActions' },
+          !node.inert && node.state === 'running'
+            ? h('button', { type: 'button', className: 'dspDetailButton', onClick: stop }, h(StopIcon, { size: 10 }), t('action.stop'))
+            : null,
+          node.state !== 'running'
+            ? h('button', {
+              type: 'button', className: 'dspDetailButton', 'data-danger': 'true',
+              onClick: function () { props.dismiss(node.id); props.onClose(); },
+            }, h(TrashIcon, { size: 11 }), t('action.clear'))
+            : null,
+        ),
+      );
     }
 
     /* ------------------------------------------------------------------ */
@@ -2193,16 +3309,21 @@ window.__ModuleLoader__.load({
         ctx.effect(function () {
           const dispose = ctx.locale.register(NS, { zh: DICT_ZH, en: DICT_EN });
           return function () { if (typeof dispose === 'function') dispose(); };
-        }, 'subagent-panel: dictionaries');
+        }, 'agent-workbench: dictionaries');
 
         ctx.effect(function () {
           if (typeof document === 'undefined' || !document.head) return undefined;
           const tag = document.createElement('style');
-          tag.setAttribute('data-plugin-css', 'dsh-subagent-panel');
+          tag.setAttribute('data-plugin-css', 'dsh-agent-workbench');
           tag.textContent = CSS;
           document.head.appendChild(tag);
           return function () { if (tag.parentNode) tag.parentNode.removeChild(tag); };
-        }, 'subagent-panel: stylesheet');
+        }, 'agent-workbench: stylesheet');
+
+        // subagent 浮窗任意边框缩放热区（仅浏览器环境安装；卸载即清理）。
+        ctx.effect(function () {
+          return installFloatResize();
+        }, 'agent-workbench: float resize');
 
         ctx.effect(function () {
           return ctx.resources.register({
@@ -2217,7 +3338,7 @@ window.__ModuleLoader__.load({
               }
             },
           });
-        }, 'subagent-panel: resource protocol');
+        }, 'agent-workbench: resource protocol');
 
         // 同时接受资源地址与引导页的页面地址（sidebar://<kind>）。
         ctx.effect(function () {
@@ -2231,15 +3352,8 @@ window.__ModuleLoader__.load({
               return parsePanelAddress(address) !== undefined;
             },
             title: function () { return localeT('panel.title'); },
-            guide: [{
-              id: 'subagent-panel',
-              order: 10,
-              title: function () { return localeT('panel.title'); },
-              description: function () { return localeT('panel.guideDesc'); },
-              icon: PanelIcon,
-            }],
           });
-        }, 'subagent-panel: tab type');
+        }, 'agent-workbench: tab type');
 
         // 键盘快捷键：不注入 shortcuts（可选依赖），冲突只影响这条快捷键，不影响插件。
         ctx.effect(function () {
@@ -2247,49 +3361,56 @@ window.__ModuleLoader__.load({
           if (shortcuts === undefined || typeof shortcuts.register !== 'function') return undefined;
           try {
             return shortcuts.register({
-              id: 'subagentPanel.open',
+              id: 'agentWorkbench.open',
               label: function () { return localeT('panel.title'); },
-              aliases: ['subagents', 'subagent panel', '子智能体', '子智能体面板'],
+              aliases: ['agent workbench', '智能体工作台', 'subagents', 'subagent panel', '子智能体', '子智能体面板'],
               defaults: {
                 'desktop:macos': { code: 'KeyS', modifiers: ['primary', 'shift'] },
                 'desktop:windows': { code: 'KeyS', modifiers: ['primary', 'shift'] },
                 'desktop:linux': { code: 'KeyS', modifiers: ['primary', 'shift'] },
                 'web:macos': { code: 'KeyS', modifiers: ['primary', 'shift'] },
                 'web:windows': { code: 'KeyS', modifiers: ['primary', 'shift'] },
+                'web:linux': { code: 'KeyS', modifiers: ['primary', 'shift'] },
               },
               regions: ['page', 'editable'],
               modals: [],
               resolve: function () {
                 const sb = getPluginService('sidebarRight');
-                if (sb === undefined || typeof sb.openTab !== 'function') return { status: 'pass' };
-                return { status: 'handled', run: openPanelForCurrentSession };
+                if (sb === undefined || (typeof sb.openTab !== 'function' && typeof sb.openResource !== 'function')) return { status: 'pass' };
+                return { status: 'handled', run: togglePanelForCurrentSession };
               },
             });
           } catch (e) {
-            console.error('[subagent-panel] shortcut registration failed (binding conflict?):', e);
+            console.error('[agent-workbench] shortcut registration failed (binding conflict?):', e);
             return undefined;
           }
-        }, 'subagent-panel: shortcut');
+        }, 'agent-workbench: shortcut');
 
-        // 侧栏为空且当前会话有子智能体时静默放入；跟随会话切换与数据到达。
+        // 标题栏紧凑入口放在原生会话面板之前；两个原生按钮及其功能均保留。
         ctx.effect(function () {
-          const sb = getPluginService('sidebarRight');
-          const sessions = getPluginService('sessions');
-          const offs = [];
-          const bind = function (source) {
-            if (!source || typeof source.subscribe !== 'function') return;
-            try {
-              const off = source.subscribe(ensurePanelTab);
-              if (typeof off === 'function') offs.push(off);
-            } catch (e) { /* 不可订阅则只做一次检查 */ }
-          };
-          bind(sb && sb.mounted);
-          bind(sessions && sessions.list);
-          ensurePanelTab();
-          return function () {
-            offs.forEach(function (off) { try { off(); } catch (e) {} });
-          };
-        }, 'subagent-panel: auto placement');
+          return ctx.slots.inject('conversation.session.header.utilities', function () {
+            return ctx.slots.register({
+              name: 'conversation.session.header.utilities',
+              id: 'agent-workbench',
+              order: -11,
+              locale: NS,
+              label: function () { return localeT('panel.title'); },
+            }, HeaderWorkbenchAction);
+          });
+        }, 'agent-workbench: header action');
+
+        // subagentchat 标签菜单：把当前对话转换为独立浮动面板，支持多个对话对照。
+        ctx.effect(function () {
+          return ctx.slots.inject('sidebar.right.tab.menu.item', function () {
+            return ctx.slots.register({
+              name: 'sidebar.right.tab.menu.item',
+              id: 'agent-workbench-float-subagent',
+              order: 20,
+              locale: NS,
+              label: function () { return localeT('menu.float'); },
+            }, FloatSubagentMenuItem);
+          });
+        }, 'agent-workbench: float subagent menu');
 
         ctx.effect(function () {
           return ctx.slots.inject('sidebar.right.pane.tab', function () {
@@ -2299,7 +3420,7 @@ window.__ModuleLoader__.load({
               locale: NS,
             }, PanelTabBody);
           });
-        }, 'subagent-panel: pane body');
+        }, 'agent-workbench: pane body');
 
         ctx.effect(function () {
           return function () {
@@ -2313,10 +3434,10 @@ window.__ModuleLoader__.load({
               try {
                 if (typeof sb.closeIn === 'function') sb.closeIn(entry.sessionId, entry.tabId);
                 else if (typeof sb.close === 'function') sb.close(entry.tabId);
-              } catch (e) { console.error('[subagent-panel] closing own tab failed:', e); }
+              } catch (e) { console.error('[agent-workbench] closing own tab failed:', e); }
             });
           };
-        }, 'subagent-panel: close own tabs on unload');
+        }, 'agent-workbench: close own tabs on unload');
       },
     };
   },
