@@ -4,7 +4,7 @@ DeepSeek Harness 的子智能体与后台任务工作台——上栏列后台任
 
 ![智能体工作台](docs/preview.svg)
 
-> Forked from [BevalZ/dsh-subagent-panel](https://github.com/BevalZ/dsh-subagent-panel)，由 [yuanhang-zhou](https://github.com/yuanhang-zhou) 维护，保留原作者 MIT 许可与版权。
+> Forked from BevalZ/dsh-subagent-panel，由 yuanhang-zhou 维护，保留原作者 MIT 许可与版权。
 
 ## 界面
 
@@ -24,7 +24,7 @@ DeepSeek Harness 的子智能体与后台任务工作台——上栏列后台任
 dsh plugin install @yuanhang-zhou/dsh-agent-workbench
 ```
 
-发布在 GitHub Packages（`npm.pkg.github.com`），安装前把 `npm.pkg.github.com` 的认证 token 写进 `.npmrc`。
+也可以直接从源码安装：`dsh plugin install /absolute/path/to/checkout`。
 
 ## 使用
 
@@ -38,7 +38,7 @@ A DeepSeek Harness console for subagents and background jobs — background jobs
 
 ![Agent Workbench](docs/preview.svg)
 
-> Forked from [BevalZ/dsh-subagent-panel](https://github.com/BevalZ/dsh-subagent-panel) and maintained by [yuanhang-zhou](https://github.com/yuanhang-zhou); the original author's MIT license and copyright are retained.
+> Forked from BevalZ/dsh-subagent-panel and maintained by yuanhang-zhou; the original author's MIT license and copyright are retained.
 
 ## Preview
 
@@ -58,7 +58,7 @@ A DeepSeek Harness console for subagents and background jobs — background jobs
 dsh plugin install @yuanhang-zhou/dsh-agent-workbench
 ```
 
-Published to GitHub Packages (`npm.pkg.github.com`); add your token for that registry to `.npmrc` first.
+Or install from a source checkout: `dsh plugin install /absolute/path/to/checkout`.
 
 ## Usage
 

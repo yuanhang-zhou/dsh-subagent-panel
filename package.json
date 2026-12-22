@@ -14,12 +14,12 @@
   "author": "yuanhang-zhou",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yuanhang-zhou/dsh-subagent-panel.git"
+    "url": "git+ssh://git@kwe-g.codehub.huawei.com:2222/z30079863/dsh-agent-workbench.git"
   },
   "bugs": {
-    "url": "https://github.com/yuanhang-zhou/dsh-subagent-panel/issues"
+    "url": "https://codehub-g.huawei.com/z30079863/dsh-agent-workbench/issues"
   },
-  "homepage": "https://github.com/yuanhang-zhou/dsh-subagent-panel#readme",
+  "homepage": "https://codehub-g.huawei.com/z30079863/dsh-agent-workbench#readme",
   "type": "module",
   "exports": {
     ".": "./index.js",
